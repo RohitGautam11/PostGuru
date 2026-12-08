@@ -41,6 +41,16 @@ class AdminStatusDto {
   @IsString() @MaxLength(40) status: string;
 }
 
+/** Where an admin adds each kind of tester. Meta's API no longer allows adding app roles, so this stays a manual click. */
+const testerLinks = () => {
+  const { META_APP_ID, THREADS_APP_ID } = env();
+  return {
+    meta: META_APP_ID ? `https://developers.facebook.com/apps/${META_APP_ID}/roles/roles/` : null,
+    threads: THREADS_APP_ID ? `https://developers.facebook.com/apps/${THREADS_APP_ID}/roles/roles/` : null,
+    acceptMeta: 'https://developers.facebook.com/requests/',
+  };
+};
+
 const publicItem = (f: any, votedIds: Set<string>) => ({
   id: f.id,
   kind: f.kind,
@@ -177,7 +187,8 @@ export class FeedbackController {
             heading: 'Add this tester to your developer apps',
             paragraphs: [
               `${user.name} <${user.email}> wants to connect accounts during the beta.`,
-              'Add their identities as testers: Meta App Roles → Testers, Google OAuth consent screen → Test users, TikTok/Pinterest sandbox users.',
+              'Add them as a Tester in the Meta app (App roles → Roles → Add People → Tester) using their Facebook profile below, then mark them "ADDED" in the admin console. PostGuru then emails them how to accept.',
+              ...(testerLinks().meta ? [`Meta app roles: ${testerLinks().meta}`] : []),
             ],
             stats: Object.entries(clean)
               .filter(([k, v]) => v && k !== 'notes')
@@ -255,10 +266,36 @@ export class FeedbackController {
     return this.prisma.betaTester.findMany({ orderBy: { createdAt: 'desc' }, take: 500 });
   }
 
+  @Get('admin/beta-links')
+  betaLinks(@CurrentUser() user: AuthUser) {
+    assertPlatformAdmin(user);
+    return testerLinks();
+  }
+
   @Patch('admin/beta-testers/:id')
   async updateTester(@CurrentUser() user: AuthUser, @Param('id') id: string, @Body() dto: AdminStatusDto) {
     assertPlatformAdmin(user);
-    return this.prisma.betaTester.update({ where: { id }, data: { status: dto.status } });
+    const before = await this.prisma.betaTester.findUnique({ where: { id } });
+    if (!before) throw new NotFoundException('Tester not found');
+    const saved = await this.prisma.betaTester.update({ where: { id }, data: { status: dto.status } });
+    // Tell the tester the moment they are added, with the one step only they can do: accept the invite.
+    if (dto.status === 'ADDED' && before.status !== 'ADDED') {
+      await this.email
+        .send({
+          to: saved.email,
+          subject: `You're in: accept your ${env().APP_NAME} tester invite`,
+          heading: 'You can now connect Facebook and Instagram',
+          paragraphs: [
+            `Hi ${saved.name}, we added you as a tester. One last step only you can do:`,
+            `1. Open ${testerLinks().acceptMeta} while logged in to the Facebook account you gave us, and accept the ${env().APP_NAME} invite.`,
+            '2. Instagram must be a Business or Creator account linked to a Facebook Page you manage.',
+            `3. Then open ${env().APP_NAME} → Connect Accounts and connect Facebook / Instagram.`,
+          ],
+          action: { label: 'Accept the invite', url: testerLinks().acceptMeta },
+        })
+        .catch(() => undefined);
+    }
+    return saved;
   }
 
   @Get('admin/deletion-requests')
