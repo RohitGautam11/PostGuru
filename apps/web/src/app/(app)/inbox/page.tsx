@@ -40,7 +40,7 @@ import { useCan, useMe } from '@/lib/hooks';
 import { PLATFORMS, PROVIDER_ORDER, PlatformBadge } from '@/lib/platforms';
 import type { InboxThread, Provider, ThreadMessage, ThreadNote, ThreadType } from '@/lib/types';
 import { AiReplySuggestions, PresenceBanner, useThreadPresence } from '@/components/inbox/collab';
-import { cn, initials, shortAge } from '@/lib/utils';
+import { cn, initials, shortAge, ageLabel } from '@/lib/utils';
 
 const TYPES: Record<ThreadType, { label: string; color: string }> = {
   comment: { label: 'Comment', color: C.blue },
@@ -103,7 +103,7 @@ function NotesSection({ t, canAct }: { t: ThreadDetail; canAct: boolean }) {
             <p style={{ fontSize: 12.5, color: C.ink2, lineHeight: 1.5, whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>{n.text}</p>
             <div className="mt-1.5 flex items-center justify-between">
               <span style={{ fontSize: 11, color: C.muted }}>
-                {n.authorName} · {shortAge(n.createdAt)} ago
+                {n.authorName} · {ageLabel(n.createdAt)}
               </span>
               {canAct && (n.authorId === me?.user.id || isAdmin) && (
                 <button onClick={() => remove.mutate(n.id)} className="opacity-0 transition-opacity hover:text-red-500 group-hover:opacity-100" style={{ fontSize: 11, color: C.faint }} aria-label="Delete note">
@@ -486,7 +486,7 @@ function ContextPanel({
         {t.status.charAt(0).toUpperCase() + t.status.slice(1)}
       </span>,
     ],
-    ['Received', <span key="r" style={{ fontSize: 12, color: C.body }}>{shortAge(t.lastActivityAt)} ago</span>],
+    ['Received', <span key="r" style={{ fontSize: 12, color: C.body }}>{ageLabel(t.lastActivityAt)}</span>],
   ];
   const sectionLabel = { fontSize: 11, color: C.faint2, fontWeight: 500, textTransform: 'uppercase' as const, letterSpacing: '0.06em', marginBottom: 10 };
   return (
@@ -915,7 +915,7 @@ function InboxView() {
                     </div>
                     <p className="truncate" style={{ fontSize: 12, color: C.faint, marginTop: 1 }}>
                       {t.author.handle ? `${t.author.handle.startsWith('@') ? '' : '@'}${t.author.handle} · ` : ''}
-                      {shortAge(t.lastActivityAt)} ago
+                      {ageLabel(t.lastActivityAt)}
                       {t.assignee && (
                         <span>
                           {' '}
