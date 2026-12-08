@@ -66,6 +66,12 @@ export function shortAge(value: string | Date) {
   return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
 }
 
+/** shortAge with "ago" only where it reads right: "5m ago", "3h ago", but "now", "Yesterday", "Feb 25". */
+export function ageLabel(value: string | Date) {
+  const a = shortAge(value);
+  return /^\d+[mh]$/.test(a) ? `${a} ago` : a;
+}
+
 export function kfmt(n: number) {
   return n >= 1000 ? `${(n / 1000).toFixed(1).replace(/\.0$/, '')}K` : `${n}`;
 }
