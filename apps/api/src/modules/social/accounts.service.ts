@@ -1,7 +1,8 @@
 import { ForbiddenException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { Prisma, SocialAccount } from '@prisma/client';
 import { decrypt, encrypt } from '../../common/crypto';
-import { ProviderError } from '../../common/http';
+import { ProviderError, request } from '../../common/http';
+import { env } from '../../config/env';
 import { limitsFor } from '../../common/plans';
 import { PrismaService } from '../../prisma/prisma.service';
 import { NotificationsService } from '../notifications/notifications.service';
@@ -9,6 +10,12 @@ import { ProviderRegistry } from './provider.registry';
 import { AccountContext, ConnectedAccount, SocialProvider } from './provider.types';
 
 const REFRESH_MARGIN_MS = 5 * 60 * 1000;
+
+/** Scopes without which publishing breaks. Checked daily by checkMetaHealth(). */
+const META_REQUIRED_SCOPES: Record<string, string[]> = {
+  FACEBOOK: ['pages_show_list', 'pages_read_engagement', 'pages_manage_posts'],
+  INSTAGRAM: ['pages_show_list', 'instagram_basic', 'instagram_content_publish'],
+};
 
 /** Brand/business identities that require a plan with business accounts. */
 export function isBusinessAccount(a: { provider: string; metadata?: Record<string, unknown> | null }) {
@@ -214,6 +221,61 @@ export class AccountsService {
       }
       throw err;
     }
+  }
+
+  /**
+   * Daily Meta health check. For every connected Facebook Page / Instagram (via Page) account it asks
+   * Meta's debug_token whether the token is still valid and still carries the scopes publishing needs.
+   * Broken accounts are flagged EXPIRED (the user gets a "reconnect" notification) BEFORE a scheduled
+   * post fails. Also verifies the app credentials themselves, so a reset app secret or a restricted app
+   * shows up in the logs the same day.
+   */
+  async checkMetaHealth() {
+    const { META_APP_ID, META_APP_SECRET, META_GRAPH_VERSION } = env();
+    if (!META_APP_ID || !META_APP_SECRET) return { skipped: 'Meta not configured' };
+    const graph = `https://graph.facebook.com/${META_GRAPH_VERSION}`;
+    const appToken = `${META_APP_ID}|${META_APP_SECRET}`;
+
+    let app: string;
+    try {
+      const a = await request<{ name: string }>(`${graph}/${META_APP_ID}`, { query: { access_token: appToken, fields: 'name' } });
+      app = `ok (${a.name})`;
+    } catch (err) {
+      app = `FAILED: ${(err as Error).message}`;
+      this.logger.error(`Meta app check failed — check META_APP_ID/META_APP_SECRET and the app's status: ${app}`);
+      return { app, checked: 0, flagged: 0 };
+    }
+
+    const accounts = await this.prisma.socialAccount.findMany({
+      where: { status: 'CONNECTED', provider: { in: ['FACEBOOK', 'INSTAGRAM'] } },
+    });
+    let checked = 0;
+    let flagged = 0;
+    for (const account of accounts) {
+      const meta = (account.metadata ?? {}) as Record<string, unknown>;
+      if (account.provider === 'INSTAGRAM' && meta.loginType === 'instagram') continue; // IG Login tokens: refreshed separately
+      const needed = META_REQUIRED_SCOPES[account.provider] ?? [];
+      try {
+        const ctx = await this.getContext(account);
+        const { data } = await request<{ data: { is_valid: boolean; scopes?: string[]; error?: { message?: string } } }>(
+          `${graph}/debug_token`,
+          { query: { input_token: ctx.accessToken, access_token: appToken } },
+        );
+        checked++;
+        const missing = needed.filter((s) => !(data.scopes ?? []).includes(s));
+        if (!data.is_valid) {
+          flagged++;
+          await this.markExpired(account, `Meta no longer accepts this connection${data.error?.message ? `: ${data.error.message}` : ''}. Reconnect it.`);
+        } else if (missing.length) {
+          flagged++;
+          await this.markExpired(account, `Missing permission(s): ${missing.join(', ')}. Reconnect and allow every permission.`);
+        }
+      } catch (err) {
+        this.logger.warn(`Meta health check for ${account.id} failed: ${(err as Error).message}`);
+      }
+    }
+    this.logger.log(`Meta health: app ${app}, ${checked} checked, ${flagged} flagged`);
+    return { app, checked, flagged };
   }
 
   private async markExpired(account: SocialAccount, message: string) {
