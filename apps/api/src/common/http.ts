@@ -14,6 +14,9 @@ export class ProviderError extends Error {
   }
 }
 
+/** Meta Graph error codes that are safe to retry later (rate limits, temporary outages). */
+const META_TRANSIENT_CODES = new Set([1, 2, 4, 17, 32, 341, 613, 80001, 80002, 80004, 80005, 80006, 80008]);
+
 export interface RequestOptions {
   method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
   query?: Record<string, string | number | boolean | undefined | null>;
@@ -101,13 +104,26 @@ export async function requestRaw(url: string, opts: RequestOptions = {}): Promis
     } catch {
       /* keep text */
     }
-    const message = extractMessage(data, `Provider request failed with status ${res.status}`);
-    const metaAuth = data?.error?.code === 190 || data?.error?.type === 'OAuthException';
+    let message = extractMessage(data, `Provider request failed with status ${res.status}`);
+    const meta = data?.error && typeof data.error === 'object' ? data.error : null;
+    const metaCode: number | undefined = meta?.code;
+    // Meta sends rate limits / temporary errors as HTTP 400/403 with these codes, not 429.
+    const metaTransient = Boolean(meta?.is_transient) || (metaCode !== undefined && META_TRANSIENT_CODES.has(metaCode));
+    // 190 = token invalid/expired, 102 = session expired.
+    const metaAuth = metaCode === 190 || metaCode === 102;
+    // 10 and 200-299 = permission not granted, or the app lacks Advanced Access for it.
+    const metaPermission = metaCode === 10 || (metaCode !== undefined && metaCode >= 200 && metaCode <= 299);
+    if (metaPermission) {
+      message =
+        `${message} — Reconnect the account and allow every permission. ` +
+        `If it still fails for users who are not admins/testers of the Meta app, the permission needs Advanced Access (App Review).`;
+    }
+    if (meta?.fbtrace_id) message = `${message} [code ${metaCode ?? '?'}${meta.error_subcode ? '/' + meta.error_subcode : ''}, fbtrace ${meta.fbtrace_id}]`;
     throw new ProviderError(
       message,
       res.status,
-      res.status === 429 || res.status >= 500,
-      res.status === 401 || (metaAuth && data?.error?.code === 190),
+      res.status === 429 || res.status >= 500 || metaTransient,
+      res.status === 401 || metaAuth,
     );
   }
   return res;
