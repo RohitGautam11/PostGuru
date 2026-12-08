@@ -117,8 +117,11 @@ const IG_LOGIN_SCOPES = [
   'instagram_business_manage_messages',
 ];
 const igGraph = () => `https://graph.instagram.com/${env().META_GRAPH_VERSION}`;
-const igAppId = () => env().INSTAGRAM_APP_ID ?? env().META_APP_ID;
-const igAppSecret = () => env().INSTAGRAM_APP_SECRET ?? env().META_APP_SECRET;
+// Instagram Login uses its OWN app id/secret (Meta app → Instagram → API setup with Instagram login).
+// Never fall back to the Facebook app id: instagram.com rejects it with "Invalid platform app",
+// and the Connect page would wrongly show "Creator" as available.
+const igAppId = () => env().INSTAGRAM_APP_ID;
+const igAppSecret = () => env().INSTAGRAM_APP_SECRET;
 const igLoginConfigured = () => Boolean(igAppId() && igAppSecret());
 /** Accounts connected with Instagram Login live on graph.instagram.com; the rest on graph.facebook.com. */
 const igBase = (ctx?: { metadata?: Record<string, any> }) => (ctx?.metadata?.loginType === 'instagram' ? igGraph() : graph());
