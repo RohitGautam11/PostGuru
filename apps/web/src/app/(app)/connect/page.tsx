@@ -293,18 +293,31 @@ function ConnectView() {
                         {on ? list.map((a) => a.name).join(', ') : configured ? s.description : `${s.label} support is coming soon.`}
                       </p>
                     </div>
-                    <button
-                      onClick={() => startConnect(p)}
-                      disabled={!configured || !canConnect}
-                      className="flex flex-shrink-0 items-center gap-1.5 rounded-xl px-4 py-2.5 transition-all hover:opacity-90 disabled:cursor-not-allowed"
-                      style={
-                        on
-                          ? { fontSize: 13, fontWeight: 500, color: C.blue, background: '#fff', border: `1px solid ${C.border3}` }
-                          : { fontSize: 13, fontWeight: 500, color: '#fff', background: configured && canConnect ? C.blue : '#CBD5E1' }
-                      }
-                    >
-                      <Plus size={13} strokeWidth={2.5} /> {on ? 'Add another' : configured ? 'Connect' : 'Soon'}
-                    </button>
+                    {on ? (
+                      // Connected: show the state, not an action. Adding a second Page/profile is a small secondary link.
+                      <div className="flex flex-shrink-0 flex-col items-end gap-1">
+                        <span
+                          className="flex items-center gap-1.5 rounded-xl px-4 py-2.5"
+                          style={{ fontSize: 13, fontWeight: 600, color: C.green, background: C.greenSoft, border: '1px solid #BBF7D0' }}
+                        >
+                          <CircleCheck size={14} strokeWidth={2.5} /> Connected
+                        </span>
+                        {configured && canConnect && (
+                          <button onClick={() => startConnect(p)} className="flex items-center gap-1 transition-opacity hover:opacity-70" style={{ fontSize: 11.5, fontWeight: 500, color: C.blue }}>
+                            <Plus size={11} strokeWidth={2.5} /> Add another account
+                          </button>
+                        )}
+                      </div>
+                    ) : (
+                      <button
+                        onClick={() => startConnect(p)}
+                        disabled={!configured || !canConnect}
+                        className="flex flex-shrink-0 items-center gap-1.5 rounded-xl px-4 py-2.5 transition-all hover:opacity-90 disabled:cursor-not-allowed"
+                        style={{ fontSize: 13, fontWeight: 500, color: '#fff', background: configured && canConnect ? C.blue : '#CBD5E1' }}
+                      >
+                        <Plus size={13} strokeWidth={2.5} /> {configured ? 'Connect' : 'Soon'}
+                      </button>
+                    )}
                   </div>
                 );
               })}
@@ -312,6 +325,15 @@ function ConnectView() {
             <div className="mt-1 flex items-center gap-2 px-1">
               <TriangleAlert size={13} color={C.faint} className="flex-shrink-0" />
               <p style={{ fontSize: 12, color: C.faint }}>Connecting accounts requires Owner or Admin permissions. You&apos;ll be redirected to each platform to authorize {APP_NAME}.</p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 rounded-2xl px-4 py-3" style={{ background: C.amberSoft }}>
+              <TriangleAlert size={14} color={C.amber} className="flex-shrink-0" />
+              <p style={{ fontSize: 12.5, color: C.slate, flex: 1, minWidth: 220 }}>
+                <b>Facebook or Instagram not connecting?</b> While Meta reviews {APP_NAME}, only beta testers can connect them. Request access once and we add you, usually within a day.
+              </p>
+              <button onClick={() => router.push('/beta')} className="rounded-lg px-3 py-1.5" style={{ fontSize: 12.5, fontWeight: 600, color: '#fff', background: C.amber }}>
+                Join the beta
+              </button>
             </div>
           </section>
         </div>
