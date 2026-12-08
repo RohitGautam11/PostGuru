@@ -51,7 +51,7 @@ export default function PostDetailsPage({ params }: { params: { id: string } }) 
 
   const info = [
     { label: 'Platform', value: [...new Set(post.targets.map((t) => PLATFORMS[t.socialAccount.provider].short))].join(', ') || '—', badge: true },
-    { label: 'Scheduled', value: friendlyDate(post.scheduledAt), icon: Clock },
+    { label: post.status === 'DRAFT' ? 'Planned for (draft, will not publish)' : 'Scheduled', value: friendlyDate(post.scheduledAt), icon: Clock },
     ...(post.publishedAt ? [{ label: 'Published', value: friendlyDate(post.publishedAt), icon: Calendar }] : []),
     { label: 'Author', value: post.author?.name ?? '—', icon: User },
   ];
@@ -224,7 +224,8 @@ export default function PostDetailsPage({ params }: { params: { id: string } }) 
               <h3 style={{ fontSize: 15, fontWeight: 600, color: C.ink, marginBottom: 14 }}>Delivery</h3>
               <div className="flex flex-col gap-2">
                 {post.targets.map((t) => {
-                  const s = { PENDING: POST_STATUS.SCHEDULED, PUBLISHING: POST_STATUS.PUBLISHING, PUBLISHED: POST_STATUS.PUBLISHED, FAILED: POST_STATUS.FAILED }[t.status];
+                  const isDraft = post.status === 'DRAFT' && t.status === 'PENDING';
+                  const s = isDraft ? POST_STATUS.DRAFT : { PENDING: POST_STATUS.SCHEDULED, PUBLISHING: POST_STATUS.PUBLISHING, PUBLISHED: POST_STATUS.PUBLISHED, FAILED: POST_STATUS.FAILED }[t.status];
                   return (
                     <div key={t.id} className="flex flex-wrap items-center gap-3 rounded-xl px-4 py-3" style={{ border: `1px solid ${C.line2}` }}>
                       <PlatformBadge provider={t.socialAccount.provider} size="sm" />
@@ -233,7 +234,7 @@ export default function PostDetailsPage({ params }: { params: { id: string } }) 
                       </span>
                       <span className="inline-flex items-center gap-1.5 rounded-full px-2 py-0.5" style={{ fontSize: 10, fontWeight: 700, color: s.color, background: s.bg, border: `1px solid ${s.border}` }}>
                         <span className="rounded-full" style={{ width: 5, height: 5, background: s.dot }} />
-                        {t.status === 'PENDING' ? 'Queued' : t.status.charAt(0) + t.status.slice(1).toLowerCase()}
+                        {isDraft ? 'Draft' : t.status === 'PENDING' ? 'Queued' : t.status.charAt(0) + t.status.slice(1).toLowerCase()}
                       </span>
                       {t.permalink && (
                         <a href={t.permalink} target="_blank" rel="noreferrer" className="flex items-center gap-1 transition-opacity hover:opacity-70" style={{ fontSize: 12, fontWeight: 600, color: C.blue }}>
