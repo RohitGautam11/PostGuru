@@ -107,6 +107,9 @@ function ConnectView() {
   if (isLoading) return <PageLoader />;
   const health = (id: string) => dash?.accounts.find((a) => a.id === id);
   const healthyCount = (accounts ?? []).filter((a) => (health(a.id)?.health ?? (a.status === 'CONNECTED' ? 'active' : 'expired')) === 'active').length;
+  const byProvider = (p: Provider) => (accounts ?? []).filter((a) => a.provider === p);
+  const isConfigured = (p: Provider) => integrations?.find((i) => i.key === p)?.configured !== false;
+  const connectedPlatforms = PROVIDER_ORDER.filter((p) => byProvider(p).length > 0);
 
   return (
     <>
@@ -119,8 +122,47 @@ function ConnectView() {
             <div>
               <h1 style={{ fontSize: 22, fontWeight: 700, color: C.ink, letterSpacing: '-0.03em' }}>Connect Accounts</h1>
               <p style={{ fontSize: 13, color: C.faint, marginTop: 2 }}>
-                {accounts?.length ?? 0} connected · {healthyCount} healthy
+                {connectedPlatforms.length
+                  ? `${connectedPlatforms.length} platform${connectedPlatforms.length > 1 ? 's' : ''} connected · ${accounts?.length ?? 0} account${(accounts?.length ?? 0) === 1 ? '' : 's'} · ${healthyCount} healthy`
+                  : 'No platforms connected yet'}
               </p>
+            </div>
+          </div>
+
+          {/* At-a-glance status of every platform: what is connected, what is not, what is coming soon. */}
+          <div className="rounded-2xl bg-white p-4 sm:p-5" style={card}>
+            <p style={{ fontSize: 12, fontWeight: 600, color: C.muted, marginBottom: 10, textTransform: 'uppercase', letterSpacing: '0.06em' }}>Your platforms</p>
+            <div className="flex flex-wrap gap-2">
+              {PROVIDER_ORDER.map((p) => {
+                const list = byProvider(p);
+                const on = list.length > 0;
+                const soon = !isConfigured(p);
+                return (
+                  <button
+                    key={p}
+                    type="button"
+                    onClick={() => (on ? document.getElementById(`platform-${p}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' }) : !soon && startConnect(p))}
+                    disabled={soon}
+                    title={on ? list.map((a) => a.name).join(', ') : soon ? 'Coming soon' : `Connect ${PLATFORMS[p].label}`}
+                    className="flex items-center gap-2 rounded-full py-1.5 pl-1.5 pr-3 transition-all hover:opacity-85 disabled:cursor-not-allowed"
+                    style={{
+                      border: `1px solid ${on ? '#BBF7D0' : C.border3}`,
+                      background: on ? '#F0FDF4' : soon ? '#F8FAFC' : '#fff',
+                      opacity: soon ? 0.6 : 1,
+                    }}
+                  >
+                    <PlatformBadge provider={p} size="sm" />
+                    <span style={{ fontSize: 12.5, fontWeight: 600, color: C.ink }}>{PLATFORMS[p].label}</span>
+                    {on ? (
+                      <span className="inline-flex items-center gap-1" style={{ fontSize: 11.5, fontWeight: 600, color: C.green }}>
+                        <CircleCheck size={12} strokeWidth={2.5} /> {list.length}
+                      </span>
+                    ) : (
+                      <span style={{ fontSize: 11.5, fontWeight: 500, color: C.faint }}>{soon ? 'Coming soon' : 'Not connected'}</span>
+                    )}
+                  </button>
+                );
+              })}
             </div>
           </div>
 
@@ -165,7 +207,7 @@ function ConnectView() {
                           </span>
                         </div>
                         <p className="truncate" style={{ fontSize: 12, color: C.faint, marginTop: 2 }}>
-                          {a.name} · {compact(a.followers)} followers · synced {timeAgo(a.lastSyncedAt)}
+                          {a.name} · {compact(a.followers)} followers · {a.lastSyncedAt ? `synced ${timeAgo(a.lastSyncedAt)}` : 'not synced yet'}
                         </p>
                         {state !== 'active' && a.statusMessage && (
                           <p className="truncate" style={{ fontSize: 11.5, color: C.amber, marginTop: 2 }} title={a.statusMessage}>
@@ -215,29 +257,53 @@ function ConnectView() {
 
           <section className="flex flex-col gap-4">
             <div className="px-1">
-              <h2 style={{ fontSize: 15, fontWeight: 600, color: C.ink }}>Add another account</h2>
-              <p style={{ fontSize: 13, color: C.faint, marginTop: 2 }}>Connect additional social profiles to your workspace</p>
+              <h2 style={{ fontSize: 15, fontWeight: 600, color: C.ink }}>All platforms</h2>
+              <p style={{ fontSize: 13, color: C.faint, marginTop: 2 }}>Green = already connected. Connect a new platform or add more accounts to one you use.</p>
             </div>
             <div className="grid grid-cols-1 gap-3 xl:grid-cols-2">
               {PROVIDER_ORDER.map((p) => {
                 const s = PLATFORMS[p];
-                const configured = integrations?.find((i) => i.key === p)?.configured !== false;
+                const configured = isConfigured(p);
+                const list = byProvider(p);
+                const on = list.length > 0;
                 return (
-                  <div key={p} className="flex items-center gap-4 rounded-2xl bg-white p-5 transition-all hover:shadow-[0_4px_16px_rgba(15,23,42,0.06)] sm:p-6" style={card}>
+                  <div
+                    key={p}
+                    id={`platform-${p}`}
+                    className="flex items-center gap-4 rounded-2xl bg-white p-5 transition-all hover:shadow-[0_4px_16px_rgba(15,23,42,0.06)] sm:p-6"
+                    style={{ ...card, border: on ? '1px solid #BBF7D0' : '1px solid transparent' }}
+                  >
                     <div className="flex flex-shrink-0 items-center justify-center rounded-xl" style={{ width: 48, height: 48, background: s.bg }}>
                       <PlatformBadge provider={p} size="md" />
                     </div>
                     <div className="min-w-0 flex-1">
-                      <p style={{ fontSize: 14, fontWeight: 600, color: C.ink }}>{s.label}</p>
-                      <p style={{ fontSize: 12, color: C.faint, lineHeight: 1.4, marginTop: 2 }}>{configured ? s.description : 'Not configured on the server yet — add the API keys to enable it.'}</p>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <p style={{ fontSize: 14, fontWeight: 600, color: C.ink }}>{s.label}</p>
+                        {on ? (
+                          <span className="inline-flex items-center gap-1 rounded-full px-2 py-0.5" style={{ fontSize: 11, fontWeight: 600, color: C.green, background: C.greenSoft }}>
+                            <CircleCheck size={10} strokeWidth={2.5} /> Connected · {list.length}
+                          </span>
+                        ) : !configured ? (
+                          <span className="rounded-full px-2 py-0.5" style={{ fontSize: 11, fontWeight: 600, color: C.muted, background: '#F1F5F9' }}>
+                            Coming soon
+                          </span>
+                        ) : null}
+                      </div>
+                      <p className="truncate" style={{ fontSize: 12, color: C.faint, lineHeight: 1.4, marginTop: 2 }} title={on ? list.map((a) => a.name).join(', ') : undefined}>
+                        {on ? list.map((a) => a.name).join(', ') : configured ? s.description : `${s.label} support is coming soon.`}
+                      </p>
                     </div>
                     <button
                       onClick={() => startConnect(p)}
                       disabled={!configured || !canConnect}
                       className="flex flex-shrink-0 items-center gap-1.5 rounded-xl px-4 py-2.5 transition-all hover:opacity-90 disabled:cursor-not-allowed"
-                      style={{ fontSize: 13, fontWeight: 500, color: '#fff', background: configured && canConnect ? C.blue : '#CBD5E1' }}
+                      style={
+                        on
+                          ? { fontSize: 13, fontWeight: 500, color: C.blue, background: '#fff', border: `1px solid ${C.border3}` }
+                          : { fontSize: 13, fontWeight: 500, color: '#fff', background: configured && canConnect ? C.blue : '#CBD5E1' }
+                      }
                     >
-                      <Plus size={13} strokeWidth={2.5} /> Connect
+                      <Plus size={13} strokeWidth={2.5} /> {on ? 'Add another' : configured ? 'Connect' : 'Soon'}
                     </button>
                   </div>
                 );
