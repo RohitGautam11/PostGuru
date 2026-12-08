@@ -16,6 +16,7 @@ import {
   LogOut,
   Map as MapIcon,
   FlaskConical,
+  Stethoscope,
   ShieldCheck,
   TriangleAlert,
   Plus,
@@ -42,12 +43,13 @@ const MENU = [
   { id: 'inbox', label: 'Inbox', icon: Inbox, path: '/inbox', badge: true },
   { id: 'analytics', label: 'Analytics', icon: BarChart3, path: '/analytics' },
   { id: 'growth', label: 'Growth Hub', icon: TrendingUp, path: '/growth' },
+  { id: 'profile-health', label: 'Profile Health', icon: Stethoscope, path: '/profile-health' },
   { id: 'guide', label: 'Guide', icon: BookOpen, path: '/guide' },
 ];
 
 export function activeId(path: string) {
   if (path.startsWith('/posts')) return 'dashboard';
-  return ['dashboard', 'composer', 'planner', 'inbox', 'analytics', 'growth', 'guide', 'settings', 'connect', 'roadmap', 'beta', 'admin'].find((id) => path.startsWith(`/${id}`)) ?? '';
+  return ['dashboard', 'composer', 'planner', 'inbox', 'analytics', 'growth', 'profile-health', 'guide', 'settings', 'connect', 'roadmap', 'beta', 'admin'].find((id) => path.startsWith(`/${id}`)) ?? '';
 }
 
 const label = { fontSize: 10, fontWeight: 700, color: '#B0B8C8', letterSpacing: '0.08em', textTransform: 'uppercase' as const };

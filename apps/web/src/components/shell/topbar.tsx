@@ -18,6 +18,7 @@ const TITLES: Record<string, string> = {
   '/inbox': 'Inbox',
   '/analytics': 'Analytics',
   '/growth': 'Growth Hub',
+  '/profile-health': 'Profile Health & SEO',
   '/guide': 'Guide',
   '/settings': 'Settings',
   '/connect': 'Connect Accounts',

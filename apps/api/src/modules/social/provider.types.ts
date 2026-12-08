@@ -154,4 +154,37 @@ export interface SocialProvider {
 
   fetchAccountMetrics?(ctx: AccountContext): Promise<AccountMetrics>;
   fetchPostMetrics?(ctx: AccountContext, externalId: string): Promise<PostMetrics>;
+  /** Live public profile + recent posts, used by Profile Health & SEO. */
+  fetchProfile?(ctx: AccountContext): Promise<ProfileSnapshot>;
+}
+
+/** A recent post as seen on the platform (including posts made outside PostGuru). */
+export interface ProfilePost {
+  caption: string;
+  publishedAt: Date;
+  /** IMAGE, VIDEO, REELS, CAROUSEL_ALBUM, STATUS, LINK ... as reported by the platform. */
+  type?: string | null;
+  likes?: number | null;
+  comments?: number | null;
+  shares?: number | null;
+}
+
+/** Normalised profile fields. `null` = the platform did not return the field (unknown), '' / false = missing. */
+export interface ProfileSnapshot {
+  name: string;
+  username?: string | null;
+  bio?: string | null;
+  website?: string | null;
+  category?: string | null;
+  hasAvatar?: boolean | null;
+  hasCover?: boolean | null;
+  phone?: string | null;
+  email?: string | null;
+  address?: string | null;
+  hasHours?: boolean | null;
+  followers: number;
+  following?: number | null;
+  mediaCount?: number | null;
+  profileUrl?: string | null;
+  recentPosts: ProfilePost[];
 }
