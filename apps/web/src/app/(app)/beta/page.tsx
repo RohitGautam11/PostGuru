@@ -22,19 +22,19 @@ interface BetaTester {
 }
 
 const FIELDS: { key: keyof Omit<BetaTester, 'status' | 'notes'>; label: string; placeholder: string; why: string }[] = [
-  { key: 'facebook', label: 'Facebook profile URL', placeholder: 'https://facebook.com/your.profile', why: 'Facebook, Instagram (via Page) and Threads: added under Meta App Roles → Testers.' },
-  { key: 'instagram', label: 'Instagram username', placeholder: '@yourhandle', why: 'Instagram creator login: added as an Instagram tester.' },
-  { key: 'gmail', label: 'Google account (Gmail) for YouTube', placeholder: 'you@gmail.com', why: 'YouTube: added to the OAuth consent screen test users (max 100).' },
+  { key: 'facebook', label: 'Facebook profile URL', placeholder: 'https://facebook.com/your.profile', why: 'Needed for Facebook and Instagram. Open your profile and copy the link from the address bar.' },
+  { key: 'instagram', label: 'Instagram username', placeholder: '@yourhandle', why: 'Must be a Business or Creator account linked to a Facebook Page you manage.' },
+  { key: 'gmail', label: 'Google account (Gmail) for YouTube', placeholder: 'you@gmail.com', why: 'Optional. YouTube already works for everyone (Google may show an "unverified app" screen: Advanced → Continue).' },
   { key: 'linkedin', label: 'LinkedIn profile URL', placeholder: 'https://linkedin.com/in/you', why: 'Personal posting works for everyone; Company Pages need you to be a Page admin.' },
-  { key: 'x', label: 'X (Twitter) handle', placeholder: '@you', why: 'Works without approval on our developer tier.' },
-  { key: 'threads', label: 'Threads username', placeholder: '@you', why: 'Added as a Threads Tester in the Meta app.' },
-  { key: 'tiktok', label: 'TikTok username', placeholder: '@you', why: 'Added as a sandbox target user (max 5 during the beta).' },
-  { key: 'pinterest', label: 'Pinterest username', placeholder: 'you', why: 'Added to the Pinterest trial-access users (max 10).' },
+  { key: 'x', label: 'X (Twitter) handle', placeholder: '@you', why: 'Optional. X works for everyone, no approval needed.' },
+  { key: 'threads', label: 'Threads username', placeholder: '@you', why: 'Optional. Threads is coming soon; we will add you when it is ready.' },
+  { key: 'tiktok', label: 'TikTok username', placeholder: '@you', why: 'Optional. TikTok is on hold (not available in India).' },
+  { key: 'pinterest', label: 'Pinterest username', placeholder: 'you', why: 'Optional. Pinterest is coming soon.' },
 ];
 
 const STATUS: Record<string, { label: string; text: string; icon: typeof Clock; color: string; bg: string }> = {
   REQUESTED: { label: 'Requested', text: 'We will add you as a tester and email you, usually within a day.', icon: Clock, color: C.amber, bg: C.amberSoft },
-  ADDED: { label: 'Added', text: 'You are set up. Accept the tester invitations (see below), then connect your accounts.', icon: CircleCheck, color: C.green, bg: C.greenSoft },
+  ADDED: { label: 'Added', text: 'You are added! Accept the Facebook invite (button below, log in with the Facebook account you gave us), then connect your accounts.', icon: CircleCheck, color: C.green, bg: C.greenSoft },
 };
 
 export default function BetaPage() {
@@ -77,6 +77,16 @@ export default function BetaPage() {
             <div>
               <p style={{ fontSize: 13.5, fontWeight: 700, color: C.ink }}>Status: {st.label}</p>
               <p style={{ fontSize: 12.5, color: C.slate, marginTop: 2 }}>{st.text}</p>
+              {data?.status === 'ADDED' && (
+                <div className="mt-3 flex flex-wrap gap-2">
+                  <a href="https://developers.facebook.com/requests/" target="_blank" rel="noreferrer" className="rounded-lg px-3 py-1.5" style={{ fontSize: 12.5, fontWeight: 600, color: '#fff', background: C.blue }}>
+                    1. Accept the Facebook invite ↗
+                  </a>
+                  <a href="/connect" className="rounded-lg px-3 py-1.5" style={{ fontSize: 12.5, fontWeight: 600, color: C.blue, background: '#fff', border: `1px solid ${C.border3}` }}>
+                    2. Connect my accounts
+                  </a>
+                </div>
+              )}
             </div>
           </div>
         )}
@@ -121,7 +131,7 @@ export default function BetaPage() {
               <b>TikTok:</b> during testing, posts are published as private (&quot;Only me&quot;) until TikTok approves the app.
             </li>
             <li>
-              <b>LinkedIn and X:</b> work right away, no invitation needed.
+              <b>LinkedIn, X and YouTube:</b> work right away, no invitation needed.
             </li>
           </ul>
         </Card>
