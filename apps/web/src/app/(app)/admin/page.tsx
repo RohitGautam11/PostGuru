@@ -74,6 +74,7 @@ export default function AdminPage() {
   const overview = useQuery({ queryKey: ['admin', 'overview'], queryFn: () => api<Overview>('/admin/overview'), enabled: isAdmin });
   const feedback = useQuery({ queryKey: ['admin', 'feedback'], queryFn: () => api<Feedback[]>('/admin/feedback'), enabled: isAdmin && tab === 'feedback' });
   const testers = useQuery({ queryKey: ['admin', 'testers'], queryFn: () => api<Tester[]>('/admin/beta-testers'), enabled: isAdmin && tab === 'testers' });
+  const betaLinks = useQuery({ queryKey: ['admin', 'beta-links'], queryFn: () => api<{ meta: string | null; threads: string | null }>('/admin/beta-links'), enabled: isAdmin && tab === 'testers' });
   const deletions = useQuery({ queryKey: ['admin', 'deletions'], queryFn: () => api<Deletion[]>('/admin/deletion-requests'), enabled: isAdmin && tab === 'deletions' });
 
   const patch = useMutation({
@@ -192,6 +193,22 @@ export default function AdminPage() {
 
         {tab === 'testers' && (
           <Card className="overflow-x-auto">
+            <div className="p-4" style={{ borderBottom: `1px solid ${C.line}`, fontSize: 12.5, color: C.slate, lineHeight: 1.6 }}>
+              <b style={{ color: C.ink }}>How to add a tester (30 seconds):</b> open Meta App Roles → Add People → <b>Tester</b> → paste their Facebook profile → then set their status here to{' '}
+              <b>ADDED</b>. PostGuru emails them how to accept the invite. (Meta no longer allows apps to add testers automatically.)
+              <div className="mt-2 flex flex-wrap gap-2">
+                {betaLinks.data?.meta && (
+                  <a href={betaLinks.data.meta} target="_blank" rel="noreferrer" className="rounded-lg px-3 py-1.5" style={{ fontSize: 12, fontWeight: 600, color: '#fff', background: C.blue }}>
+                    Open Meta App Roles ↗
+                  </a>
+                )}
+                {betaLinks.data?.threads && (
+                  <a href={betaLinks.data.threads} target="_blank" rel="noreferrer" className="rounded-lg px-3 py-1.5" style={{ fontSize: 12, fontWeight: 600, color: C.blue, border: `1px solid ${C.border2}` }}>
+                    Open Threads app roles ↗
+                  </a>
+                )}
+              </div>
+            </div>
             <div className="flex flex-wrap gap-2 p-4" style={{ borderBottom: `1px solid ${C.line}` }}>
               {(
                 [
@@ -241,8 +258,8 @@ export default function AdminPage() {
                       ))}
                       <td className="px-3 py-2.5">
                         <select value={t.status} onChange={(e) => patch.mutate({ path: `/admin/beta-testers/${t.id}`, body: { status: e.target.value } })} style={select} aria-label="Tester status">
-                          <option>REQUESTED</option>
-                          <option>ADDED</option>
+                          <option value="REQUESTED">REQUESTED</option>
+                          <option value="ADDED">ADDED (emails tester)</option>
                         </select>
                       </td>
                     </tr>
