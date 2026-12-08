@@ -1,4 +1,4 @@
-import { Body, Controller, ForbiddenException, Get, HttpCode, Injectable, Module, Post } from '@nestjs/common';
+import { Body, Controller, ForbiddenException, Get, HttpCode, Injectable, Module, Param, Post } from '@nestjs/common';
 import { atLimit, limitsFor } from '../../common/plans';
 import { PrismaService } from '../../prisma/prisma.service';
 import { Throttle } from '@nestjs/throttler';
@@ -8,6 +8,7 @@ import { ArrayMaxSize, IsArray, IsDateString, IsIn, IsNumber, IsOptional, IsStri
 import { AuthUser, CurrentUser, MinRole } from '../../common/decorators';
 import { AI_TASKS, AiService, AiTask } from './ai.service';
 import { GrowthService } from './growth.service';
+import { ProfileHealthService } from './profile-health';
 
 const PROVIDERS = Object.values(Provider);
 
@@ -52,6 +53,13 @@ class ReplyDto {
   @IsOptional() @IsString() @MaxLength(300) brandVoice?: string;
 }
 
+class OptimizeProfileDto {
+  @IsOptional() @IsString() @MaxLength(300) niche?: string;
+  @IsOptional() @IsString() @MaxLength(100) location?: string;
+  @IsOptional() @IsString() @MaxLength(200) audience?: string;
+  @IsOptional() @IsString() @MaxLength(40) language?: string;
+}
+
 /** Monthly AI credit metering per plan (Starter 5, Creator 100, Business 500, Agency unlimited). */
 @Injectable()
 export class AiCredits {
@@ -82,7 +90,27 @@ class GrowthController {
     private readonly growth: GrowthService,
     private readonly ai: AiService,
     private readonly credits: AiCredits,
+    private readonly health: ProfileHealthService,
   ) {}
+
+  /** Profile Health & SEO: live score and checklist for each connected Facebook Page / Instagram account. */
+  @Throttle({ default: { limit: 20, ttl: 60_000 } })
+  @Get('profile-health')
+  profileHealth(@CurrentUser() user: AuthUser) {
+    return this.health.list(user.workspaceId);
+  }
+
+  /** AI bio / Name field / keywords / hashtags for one account. Uses one AI credit. */
+  @MinRole('EDITOR')
+  @Throttle({ default: { limit: 10, ttl: 60_000 } })
+  @HttpCode(200)
+  @Post('profile-health/:accountId/optimize')
+  async optimizeProfile(@CurrentUser() user: AuthUser, @Param('accountId') accountId: string, @Body() dto: OptimizeProfileDto) {
+    const ctx = await this.health.aiContext(user.workspaceId, accountId);
+    if (!this.ai.enabled()) return this.ai.optimizeProfile({ ...ctx, ...dto });
+    const credits = await this.credits.consume(user.workspaceId);
+    return { ...(await this.ai.optimizeProfile({ ...ctx, ...dto })), credits };
+  }
 
   @Get('status')
   status() {
@@ -135,6 +163,6 @@ class GrowthController {
 
 @Module({
   controllers: [GrowthController],
-  providers: [GrowthService, AiService, AiCredits],
+  providers: [GrowthService, AiService, AiCredits, ProfileHealthService],
 })
 export class GrowthModule {}

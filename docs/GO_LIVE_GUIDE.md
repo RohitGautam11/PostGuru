@@ -13,6 +13,7 @@ This page tracks the two planning documents against the product:
 
 | Requirement | Status | Where |
 |---|---|---|
+| Profile Health & SEO for Facebook Pages and Instagram: live score, checklist with fixes, AI bio / Name field / keywords / hashtags | Done | `/profile-health`, `GET /growth/profile-health` |
 | Rename to PostGuru | Done | everywhere; `APP_NAME` / `NEXT_PUBLIC_APP_NAME` |
 | Instagram **creator** login (no Facebook Page) + **brand** login via Facebook | Done | Connect → Instagram → choose account type |
 | Personal vs Business connection wizard (Instagram, Facebook, LinkedIn) | Done | Connect page |

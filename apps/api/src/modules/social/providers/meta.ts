@@ -6,6 +6,7 @@ import {
   AccountMetrics,
   ConnectedAccount,
   PostMetrics,
+  ProfileSnapshot,
   ProviderCapabilities,
   PublishInput,
   PublishResult,
@@ -15,6 +16,23 @@ import {
 } from '../provider.types';
 
 const graph = () => `https://graph.facebook.com/${env().META_GRAPH_VERSION}`;
+/**
+ * GET a Graph node, retrying with smaller field sets when a field is not allowed for this token
+ * (e.g. a permission not granted yet). Auth errors are not retried.
+ */
+async function getWithFallback<T>(url: string, accessToken: string, fieldSets: string[]): Promise<T> {
+  let lastErr: unknown;
+  for (const fields of fieldSets) {
+    try {
+      return await request<T>(url, { query: { access_token: accessToken, fields } });
+    } catch (err) {
+      if (err instanceof ProviderError && err.authError) throw err;
+      lastErr = err;
+    }
+  }
+  throw lastErr;
+}
+
 const graphVideo = () => `https://graph-video.facebook.com/${env().META_GRAPH_VERSION}`;
 
 const FACEBOOK_SCOPES = [
@@ -322,6 +340,45 @@ export class FacebookProvider implements SocialProvider {
     return metrics;
   }
 
+  async fetchProfile(ctx: AccountContext): Promise<ProfileSnapshot> {
+    const p = await getWithFallback<any>(`${graph()}/${ctx.externalId}`, ctx.accessToken, [
+      'name,username,about,description,category,website,phone,emails,single_line_address,hours,cover,picture{is_silhouette},fan_count,followers_count,link',
+      'name,username,about,category,website,cover,picture{is_silhouette},fan_count,followers_count,link',
+      'name,fan_count,followers_count',
+    ]);
+    const posts = await request<{ data: any[] }>(`${graph()}/${ctx.externalId}/posts`, {
+      query: {
+        access_token: ctx.accessToken,
+        limit: 25,
+        fields: 'message,created_time,status_type,shares,reactions.summary(total_count).limit(0),comments.summary(total_count).limit(0)',
+      },
+    }).catch(() => ({ data: [] }));
+    const has = (k: string) => k in p;
+    return {
+      name: p.name ?? ctx.username ?? '',
+      username: has('username') ? (p.username ?? '') : null,
+      bio: has('about') || has('description') ? [p.about, p.description].filter(Boolean).join('\n') : null,
+      website: has('website') ? (p.website ?? '') : null,
+      category: has('category') ? (p.category ?? '') : null,
+      hasAvatar: p.picture?.data ? !p.picture.data.is_silhouette : null,
+      hasCover: has('cover') ? Boolean(p.cover) : has('website') ? false : null,
+      phone: has('phone') ? (p.phone ?? '') : null,
+      email: has('emails') ? (p.emails?.[0] ?? '') : null,
+      address: has('single_line_address') ? (p.single_line_address ?? '') : null,
+      hasHours: has('hours') ? Boolean(p.hours && Object.keys(p.hours).length) : null,
+      followers: p.followers_count ?? p.fan_count ?? 0,
+      profileUrl: p.link ?? `https://facebook.com/${ctx.externalId}`,
+      recentPosts: (posts.data ?? []).map((x) => ({
+        caption: x.message ?? '',
+        publishedAt: new Date(x.created_time),
+        type: x.status_type ?? null,
+        likes: x.reactions?.summary?.total_count ?? null,
+        comments: x.comments?.summary?.total_count ?? null,
+        shares: x.shares?.count ?? 0,
+      })),
+    };
+  }
+
   async fetchPostMetrics(ctx: AccountContext, externalId: string): Promise<PostMetrics> {
     const r = await request<any>(`${graph()}/${externalId}`, {
       query: {
@@ -622,6 +679,41 @@ export class InstagramProvider implements SocialProvider {
       metrics.impressions = metrics.reach;
     }
     return metrics;
+  }
+
+  async fetchProfile(ctx: AccountContext): Promise<ProfileSnapshot> {
+    const base = igBase(ctx);
+    const p = await getWithFallback<any>(`${base}/${ctx.externalId}`, ctx.accessToken, [
+      'username,name,biography,website,profile_picture_url,followers_count,follows_count,media_count',
+      'username,name,profile_picture_url,followers_count,follows_count,media_count',
+      'username,followers_count',
+    ]);
+    const media = await request<{ data: any[] }>(`${base}/${ctx.externalId}/media`, {
+      query: {
+        access_token: ctx.accessToken,
+        limit: 25,
+        fields: 'caption,media_type,media_product_type,timestamp,like_count,comments_count',
+      },
+    }).catch(() => ({ data: [] }));
+    const has = (k: string) => k in p;
+    return {
+      name: has('name') ? (p.name ?? '') : (p.username ?? ''),
+      username: p.username ?? ctx.username ?? null,
+      bio: has('biography') ? (p.biography ?? '') : has('website') ? '' : null,
+      website: has('website') ? (p.website ?? '') : null,
+      hasAvatar: has('profile_picture_url') ? Boolean(p.profile_picture_url) : null,
+      followers: p.followers_count ?? 0,
+      following: p.follows_count ?? null,
+      mediaCount: p.media_count ?? null,
+      profileUrl: p.username ? `https://instagram.com/${p.username}` : null,
+      recentPosts: (media.data ?? []).map((m) => ({
+        caption: m.caption ?? '',
+        publishedAt: new Date(m.timestamp),
+        type: m.media_product_type === 'REELS' ? 'REELS' : (m.media_type ?? null),
+        likes: m.like_count ?? null,
+        comments: m.comments_count ?? null,
+      })),
+    };
   }
 
   async fetchPostMetrics(ctx: AccountContext, externalId: string): Promise<PostMetrics> {
