@@ -93,6 +93,7 @@ export class CronJobs {
   async tickTokenExpiry() {
     if (!env().ENABLE_INTERNAL_SCHEDULER) return;
     await this.accounts.refreshExpiringTokens();
+    await this.accounts.checkMetaHealth();
     await this.reports.warnExpiringTokens();
   }
 
@@ -154,8 +155,16 @@ export class CronController {
   async tokenExpiryGet(@Headers('authorization') auth?: string) {
     this.authorize(auth);
     const refresh = await this.jobs.accounts.refreshExpiringTokens();
+    const metaHealth = await this.jobs.accounts.checkMetaHealth();
     const warnings = await this.jobs.reports.warnExpiringTokens();
-    return { refresh, warnings };
+    return { refresh, metaHealth, warnings };
+  }
+
+  /** Run the Meta health check on demand (app credentials + every connected FB/IG token). */
+  @Get('meta-health')
+  metaHealthGet(@Headers('authorization') auth?: string) {
+    this.authorize(auth);
+    return this.jobs.accounts.checkMetaHealth();
   }
 
   /** Refreshes OAuth tokens that are about to expire (Meta/Instagram/Threads at day 50, others within the hour). */
