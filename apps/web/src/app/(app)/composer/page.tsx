@@ -34,7 +34,9 @@ import { C, CARD_SHADOW, colorFor } from '@/lib/design';
 import { useAccounts, useCan, useMe } from '@/lib/hooks';
 import { PLATFORMS, PlatformGlyph } from '@/lib/platforms';
 import type { Post, PostMedia, Provider, SocialAccount } from '@/lib/types';
-import { ACCEPTED_MEDIA, uploadFile } from '@/lib/upload';
+import { ACCEPTED_MEDIA, uploadFile, validateMediaFile } from '@/lib/upload';
+
+const MAX_MEDIA = 10;
 import { charCount, initials } from '@/lib/utils';
 
 type Mode = 'now' | 'schedule' | 'draft';
@@ -103,6 +105,7 @@ function Composer() {
   const [time, setTime] = useState(initialDate ? format(start, 'HH:mm') : '10:00');
   const [preview, setPreview] = useState<Provider | null>(null);
   const [uploading, setUploading] = useState<number | null>(null);
+  const [dragOver, setDragOver] = useState(false);
   const [library, setLibrary] = useState(false);
   const [emoji, setEmoji] = useState(false);
   const [done, setDone] = useState<Post | null>(null);
@@ -228,9 +231,19 @@ function Composer() {
     return Object.keys(out).length ? out : undefined;
   }
 
-  async function handleFiles(files: FileList | null) {
-    if (!files?.length) return;
-    for (const file of Array.from(files)) {
+  async function handleFiles(files: FileList | File[] | null) {
+    if (!files?.length || locked || !canEdit) return;
+    const room = MAX_MEDIA - media.length;
+    let list = Array.from(files);
+    if (room <= 0) return void toast.error(`A post can have at most ${MAX_MEDIA} media files.`);
+    if (list.length > room) {
+      toast.error(`Only ${room} more file${room === 1 ? '' : 's'} can be added (max ${MAX_MEDIA}).`);
+      list = list.slice(0, room);
+    }
+    // Reject bad files before any upload starts, so one bad file does not leave a half-finished batch.
+    const checked = await Promise.all(list.map(async (file) => ({ file, error: await validateMediaFile(file) })));
+    for (const c of checked) if (c.error) toast.error(c.error);
+    for (const { file } of checked.filter((c) => !c.error)) {
       setUploading(0);
       try {
         const a = await uploadFile(file, setUploading);
@@ -413,7 +426,29 @@ function Composer() {
               )}
             </Card>
 
-            <Card className="overflow-hidden">
+            <Card
+              className={`overflow-hidden ${dragOver ? 'ring-2 ring-[#2563EB]' : ''}`}
+              onDragOver={(e: React.DragEvent) => {
+                if (!locked && canEdit && e.dataTransfer.types.includes('Files')) {
+                  e.preventDefault();
+                  setDragOver(true);
+                }
+              }}
+              onDragLeave={() => setDragOver(false)}
+              onDrop={(e: React.DragEvent) => {
+                if (!e.dataTransfer.files.length) return;
+                e.preventDefault();
+                setDragOver(false);
+                handleFiles(e.dataTransfer.files);
+              }}
+              onPaste={(e: React.ClipboardEvent) => {
+                const files = Array.from(e.clipboardData.files);
+                if (files.length) {
+                  e.preventDefault();
+                  handleFiles(files);
+                }
+              }}
+            >
               <div className="p-6">
                 {providers.includes('YOUTUBE') && (
                   <input
@@ -730,7 +765,7 @@ function Composer() {
       <MediaPicker
         open={library}
         onClose={() => setLibrary(false)}
-        max={10}
+        max={Math.max(0, MAX_MEDIA - media.length)}
         onSelect={(assets) => setMedia((m) => [...m, ...assets.filter((a) => !m.some((x) => x.id === a.id)).map((a) => ({ id: a.id, url: a.url, type: a.type, mimeType: a.mimeType, size: a.size }))].slice(0, 10))}
       />
     </div>

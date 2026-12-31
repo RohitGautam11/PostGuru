@@ -8,6 +8,7 @@ import { PrismaService } from '../../prisma/prisma.service';
 import { AccountsService } from '../social/accounts.service';
 import { classifySentiment } from '../social/sentiment';
 import { SyncService } from '../social/sync.service';
+import { InboxDeliveryService } from '../inbox/inbox-delivery.service';
 
 class ReplyDto {
   @IsString() @MinLength(1) @MaxLength(2000) text: string;
@@ -39,6 +40,7 @@ export class CommentsController {
     private readonly prisma: PrismaService,
     private readonly accounts: AccountsService,
     private readonly sync: SyncService,
+    private readonly delivery: InboxDeliveryService,
   ) {}
 
   @Get()
@@ -106,34 +108,13 @@ export class CommentsController {
   @Post(':id/reply')
   async reply(@CurrentUser() user: AuthUser, @Param('id') id: string, @Body() dto: ReplyDto) {
     const comment = await this.find(user, id);
-    const result = await this.accounts.withProvider(comment.socialAccount, async (ctx, provider) => {
-      if (!provider.replyToComment) throw new BadRequestException(`${provider.displayName} does not support replies`);
-      return provider.replyToComment(ctx, { externalId: comment.externalId, externalPostId: comment.externalPostId }, dto.text);
+    // Same path as the unified inbox: plan checks, delivery log and honest errors.
+    const result = await this.delivery.send(user, `cm_${comment.id}`, dto.text);
+    if (result.status !== 'SENT') throw new BadRequestException(result.error ?? 'Reply failed');
+    const reply = await this.prisma.comment.findFirst({
+      where: { socialAccountId: comment.socialAccountId, parentExternalId: comment.externalId, isOwn: true },
+      orderBy: { createdAt: 'desc' },
     });
-
-    const [reply] = await this.prisma.$transaction([
-      this.prisma.comment.upsert({
-        where: { socialAccountId_externalId: { socialAccountId: comment.socialAccountId, externalId: result.externalId } },
-        create: {
-          workspaceId: user.workspaceId,
-          socialAccountId: comment.socialAccountId,
-          externalId: result.externalId,
-          externalPostId: comment.externalPostId,
-          parentExternalId: comment.externalId,
-          postPermalink: comment.postPermalink,
-          authorName: comment.socialAccount.name,
-          authorHandle: comment.socialAccount.username,
-          authorAvatar: comment.socialAccount.avatarUrl,
-          text: dto.text,
-          isOwn: true,
-          status: 'REPLIED',
-          sentiment: classifySentiment(dto.text),
-          postedAt: new Date(),
-        },
-        update: {},
-      }),
-      this.prisma.comment.update({ where: { id: comment.id }, data: { status: 'REPLIED' } }),
-    ]);
     return reply;
   }
 

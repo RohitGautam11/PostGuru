@@ -2,7 +2,7 @@ export type Provider = 'FACEBOOK' | 'INSTAGRAM' | 'X' | 'LINKEDIN' | 'YOUTUBE' |
 export type Role = 'OWNER' | 'ADMIN' | 'EDITOR' | 'VIEWER';
 export type Plan = 'FREE' | 'CREATOR' | 'PRO' | 'BUSINESS';
 export type PostStatus = 'DRAFT' | 'SCHEDULED' | 'PUBLISHING' | 'PUBLISHED' | 'PARTIAL' | 'FAILED';
-export type TargetStatus = 'PENDING' | 'PUBLISHING' | 'PUBLISHED' | 'FAILED';
+export type TargetStatus = 'PENDING' | 'PUBLISHING' | 'PROCESSING' | 'PUBLISHED' | 'FAILED';
 export type CommentStatus = 'NEW' | 'REVIEWED' | 'REPLIED' | 'HIDDEN';
 export type Sentiment = 'POSITIVE' | 'NEUTRAL' | 'NEGATIVE';
 
@@ -29,6 +29,9 @@ export interface Me {
     timezone: string;
     jobTitle: string | null;
     passwordChangedAt: string | null;
+    /** false for Google-only accounts: sensitive actions need a Google re-auth instead. */
+    hasPassword?: boolean;
+    googleLinked?: boolean;
     twoFactorEnabledAt: string | null;
     notificationPrefs: Record<string, boolean> | null;
     createdAt: string;
@@ -52,6 +55,8 @@ export interface SocialAccount extends AccountRef {
   statusMessage: string | null;
   followers: number | null;
   lastSyncedAt: string | null;
+  lastSyncStatus?: 'OK' | 'PARTIAL' | 'FAILED' | null;
+  lastSyncError?: string | null;
   tokenExpiresAt: string | null;
   createdAt: string;
   capabilities: Capabilities;

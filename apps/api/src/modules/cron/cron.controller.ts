@@ -8,13 +8,15 @@ import { ReportsService } from '../notifications/reports.service';
 import { PublisherService } from '../posts/publisher.service';
 import { SyncService } from '../social/sync.service';
 import { AccountsService } from '../social/accounts.service';
+import { EmailSenderService } from '../email-marketing/email-sender.service';
+import { NotificationsService } from '../notifications/notifications.service';
 
 const SYNC_INTERVAL_MS = 10 * 60 * 1000;
 
 @Injectable()
 export class CronJobs {
   private readonly logger = new Logger(CronJobs.name);
-  private running = { publish: false, sync: false };
+  private running = { publish: false, sync: false, email: false };
 
   constructor(
     private readonly prisma: PrismaService,
@@ -22,7 +24,16 @@ export class CronJobs {
     private readonly sync: SyncService,
     readonly reports: ReportsService,
     readonly accounts: AccountsService,
+    private readonly emailSender: EmailSenderService,
+    private readonly notifications: NotificationsService,
   ) {}
+
+  /** Email campaign delivery and notification-email retries. */
+  async sendEmail(budgetMs = 45_000) {
+    const campaigns = await this.emailSender.processDue({ budgetMs });
+    const notifications = await this.notifications.retryEmails();
+    return { campaigns, notifications };
+  }
 
   publishDue() {
     return this.publisher.processDue({ limit: 25, budgetMs: 45_000 });
@@ -70,6 +81,19 @@ export class CronJobs {
       await this.publishDue();
     } finally {
       this.running.publish = false;
+    }
+  }
+
+  @Cron(CronExpression.EVERY_MINUTE)
+  async tickEmail() {
+    if (!env().ENABLE_INTERNAL_SCHEDULER || this.running.email) return;
+    this.running.email = true;
+    try {
+      await this.sendEmail();
+    } catch (err) {
+      this.logger.error(`Email tick failed: ${(err as Error).message}`);
+    } finally {
+      this.running.email = false;
     }
   }
 
@@ -142,6 +166,18 @@ export class CronController {
   @Post('sync')
   syncPost(@Headers('authorization') auth?: string) {
     return this.syncGet(auth);
+  }
+
+  /** Sends due email campaign batches and retries failed notification emails. */
+  @Get('email')
+  emailGet(@Headers('authorization') auth?: string) {
+    this.authorize(auth);
+    return this.jobs.sendEmail();
+  }
+
+  @Post('email')
+  emailPost(@Headers('authorization') auth?: string) {
+    return this.emailGet(auth);
   }
 
   @Get('cleanup')

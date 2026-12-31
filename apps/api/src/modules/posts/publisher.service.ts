@@ -6,10 +6,13 @@ import { NotificationsService } from '../notifications/notifications.service';
 import { AccountsService } from '../social/accounts.service';
 import { PublishInput, PublishMedia } from '../social/provider.types';
 import { extractHashtags, splitThread } from '../../common/thread';
+import { absoluteMediaUrl } from '../media/storage.service';
 import type { PostOverride } from './posts.dto';
 
 const MAX_ATTEMPTS = 3;
 const STALE_LOCK_MS = 15 * 60 * 1000;
+/** How long a platform may keep a post in "processing" before it is reported as failed. */
+const PROCESSING_TIMEOUT_MS = 24 * 3600 * 1000;
 
 export interface StoredMedia extends PublishMedia {
   id: string;
@@ -32,6 +35,7 @@ export class PublisherService {
   async processDue({ limit = 20, budgetMs = 50_000 } = {}) {
     const started = Date.now();
     await this.recoverStale();
+    await this.pollProcessing().catch((err) => this.logger.warn(`Processing poll failed: ${(err as Error).message}`));
     const due = await this.prisma.post.findMany({
       where: { status: 'SCHEDULED', scheduledAt: { lte: new Date() } },
       orderBy: { scheduledAt: 'asc' },
@@ -82,7 +86,8 @@ export class PublisherService {
           text,
           firstComment,
           thread: account.provider === 'X' && override.thread ? splitThread(text, 280) : null,
-          media: media.map(({ url, type, mimeType, size }) => ({ url, type, mimeType, size })),
+          // Platforms download media themselves, so files served by this API need the full public URL.
+          media: media.map(({ url, type, mimeType, size }) => ({ url: absoluteMediaUrl(url), type, mimeType, size })),
           link: post.link,
           title: override.title ?? null,
           tags: override.tags ?? null,
@@ -96,7 +101,7 @@ export class PublisherService {
           await this.prisma.postTarget.update({
             where: { id: target.id },
             data: {
-              status: 'PUBLISHED',
+              status: result.processing ? 'PROCESSING' : 'PUBLISHED',
               externalId: result.externalId,
               permalink: result.permalink ?? null,
               publishedAt: new Date(),
@@ -129,8 +134,15 @@ export class PublisherService {
     const published = statuses.filter((s) => s === 'PUBLISHED').length;
     const failed = statuses.filter((s) => s === 'FAILED').length;
     const retrying = statuses.filter((s) => s === 'PENDING').length;
+    const processing = statuses.filter((s) => s === 'PROCESSING').length;
 
     let data: Prisma.PostUpdateInput;
+    if (processing > 0 && retrying === 0) {
+      // Waiting for the platform to finish processing: stay PUBLISHING without a worker lock;
+      // pollProcessing() completes the post once every target is live or failed.
+      await this.prisma.post.update({ where: { id: postId }, data: { status: 'PUBLISHING', lockedAt: null } });
+      return;
+    }
     if (retrying > 0) {
       const attempts = Math.max(...post.targets.map((t) => t.attempts));
       data = { status: 'SCHEDULED', scheduledAt: new Date(Date.now() + 2 ** attempts * 60_000), lockedAt: null };
@@ -163,6 +175,45 @@ export class PublisherService {
         link: `/posts/${post.id}`,
       });
     }
+  }
+
+  /** Asks platforms about posts they accepted but were still processing, and completes those posts. */
+  async pollProcessing(limit = 20) {
+    const targets = await this.prisma.postTarget.findMany({
+      where: { status: 'PROCESSING', updatedAt: { lt: new Date(Date.now() - 60_000) } },
+      orderBy: { updatedAt: 'asc' },
+      take: limit,
+      include: { socialAccount: true },
+    });
+    const posts = new Set<string>();
+    for (const t of targets) {
+      try {
+        const timedOut = Date.now() - (t.publishedAt ?? t.createdAt).getTime() > PROCESSING_TIMEOUT_MS;
+        const status = await this.accounts.withProvider(t.socialAccount, (ctx, provider) =>
+          provider.checkPublishStatus ? provider.checkPublishStatus(ctx, t.externalId!) : Promise.resolve({ status: 'published' as const }),
+        );
+        if (status.status === 'published') {
+          await this.prisma.postTarget.update({
+            where: { id: t.id },
+            data: { status: 'PUBLISHED', externalId: status.externalId ?? t.externalId, permalink: status.permalink ?? t.permalink, publishedAt: new Date(), error: null },
+          });
+        } else if (status.status === 'failed' || timedOut) {
+          await this.prisma.postTarget.update({
+            where: { id: t.id },
+            data: { status: 'FAILED', error: status.error ?? 'The platform did not finish processing this post within 24 hours.' },
+          });
+        } else {
+          await this.prisma.postTarget.update({ where: { id: t.id }, data: { updatedAt: new Date() } });
+          continue;
+        }
+        posts.add(t.postId);
+      } catch (err) {
+        this.logger.warn(`Processing check for target ${t.id} failed: ${(err as Error).message}`);
+        await this.prisma.postTarget.update({ where: { id: t.id }, data: { updatedAt: new Date() } }).catch(() => undefined);
+      }
+    }
+    for (const id of posts) await this.finalize(id);
+    return { checked: targets.length, completed: posts.size };
   }
 
   /** A worker that crashed mid-publish leaves the post PUBLISHING. We fail those targets rather than

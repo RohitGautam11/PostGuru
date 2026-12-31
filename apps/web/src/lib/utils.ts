@@ -75,3 +75,9 @@ export function ageLabel(value: string | Date) {
 export function kfmt(n: number) {
   return n >= 1000 ? `${(n / 1000).toFixed(1).replace(/\.0$/, '')}K` : `${n}`;
 }
+
+/** Client-generated idempotency key (8–64 chars of [A-Za-z0-9_-]): resending the same key never repeats the action. */
+export function newRequestKey(): string {
+  if (typeof crypto !== 'undefined' && 'randomUUID' in crypto) return crypto.randomUUID();
+  return `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 12)}`;
+}

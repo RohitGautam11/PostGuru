@@ -14,7 +14,7 @@ import {
   Res,
   ServiceUnavailableException,
 } from '@nestjs/common';
-import { Plan } from '@prisma/client';
+import { Plan, Prisma } from '@prisma/client';
 import { IsIn, IsOptional, IsString, Matches, MaxLength } from 'class-validator';
 import { createHmac } from 'crypto';
 import type { Request, Response } from 'express';
@@ -94,15 +94,25 @@ export class BillingController {
     return 'FREE';
   }
 
-  /** Idempotency: returns false when this webhook event was already applied. */
-  private async claimEvent(provider: string, id: string | undefined, type: string) {
-    if (!id) return true;
-    try {
-      await this.prisma.billingEvent.create({ data: { id: `${provider}:${id}`, provider, type } });
-      return true;
-    } catch {
-      return false; // unique violation → already processed
+  /**
+   * Applies a webhook event exactly once (audit PG-09). The event is recorded only AFTER its handler
+   * succeeded: if processing throws, nothing is recorded, the endpoint answers 5xx and the provider's
+   * retry is processed again. Handlers are idempotent (they set state; invoices are unique per payment),
+   * so two overlapping deliveries of the same event converge on the same result.
+   */
+  private async processOnce<T>(provider: string, id: string | undefined, type: string, handler: () => Promise<T>): Promise<T | 'duplicate'> {
+    const key = id ? `${provider}:${id}` : null;
+    if (key && (await this.prisma.billingEvent.findUnique({ where: { id: key } }))) return 'duplicate';
+    const result = await handler();
+    if (key) {
+      try {
+        await this.prisma.billingEvent.create({ data: { id: key, provider, type } });
+      } catch (err) {
+        // A parallel delivery recorded it first: fine. Any other database error must surface.
+        if (!(err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002')) throw err;
+      }
     }
+    return result;
   }
 
   // ── Read ──────────────────────────────────────────────────────────────────
@@ -322,8 +332,11 @@ export class BillingController {
     } catch (err) {
       throw new BadRequestException(`Webhook signature verification failed: ${(err as Error).message}`);
     }
-    if (!(await this.claimEvent('stripe', event.id, event.type))) return { received: true, duplicate: true };
+    const outcome = await this.processOnce('stripe', event.id, event.type, () => this.handleStripeEvent(event));
+    return outcome === 'duplicate' ? { received: true, duplicate: true } : { received: true };
+  }
 
+  private async handleStripeEvent(event: Stripe.Event) {
     switch (event.type) {
       case 'checkout.session.completed': {
         const s = event.data.object as Stripe.Checkout.Session;
@@ -341,7 +354,6 @@ export class BillingController {
       default:
         break;
     }
-    return { received: true };
   }
 
   private async applyStripeSubscription(sub: Stripe.Subscription, workspaceIdHint?: string | null) {
@@ -390,8 +402,11 @@ export class BillingController {
     if (!safeEqual(signature, expected)) throw new BadRequestException('signature_verification_failed');
 
     const body = req.body as { event: string; payload: any };
-    if (!(await this.claimEvent('razorpay', eventId, body.event))) return { status: 'already_processed' };
+    const outcome = await this.processOnce('razorpay', eventId, body.event, () => this.handleRazorpayEvent(body));
+    return outcome === 'duplicate' ? { status: 'already_processed' } : outcome;
+  }
 
+  private async handleRazorpayEvent(body: { event: string; payload: any }) {
     const sub = body.payload?.subscription?.entity;
     const payment = body.payload?.payment?.entity;
     const workspaceId: string | undefined = sub?.notes?.workspaceId ?? payment?.notes?.workspaceId;

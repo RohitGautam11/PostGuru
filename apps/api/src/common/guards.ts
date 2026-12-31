@@ -11,7 +11,23 @@ import { AuthUser, IS_PUBLIC, MIN_ROLE, ROLE_RANK } from './decorators';
 export const ACCESS_COOKIE = 'sh_at';
 export const REFRESH_COOKIE = 'sh_rt';
 export const API_KEY_PREFIX = 'pk_live_';
-const API_KEY_BLOCKED = /\/(auth\/(?!me$)|billing|workspace\/api-keys|workspace\/invite-link|users\/me\/(password|delete|2fa|sessions))/;
+const API_KEY_BLOCKED = /\/(auth\/(?!me$)|billing|workspace\/api-keys|workspace\/invite-link|users\/me\/(password|delete|2fa|sessions)|admin(\/|$))/;
+
+/**
+ * Express matches routes case-insensitively and tolerates repeated or trailing slashes and percent-encoding,
+ * so the session-only check must see the path the same way the router does (audit PG-01).
+ */
+export function normalizeRoutePath(path: string) {
+  let p = path;
+  try {
+    p = decodeURIComponent(p);
+  } catch {
+    /* keep raw */
+  }
+  return p.toLowerCase().replace(/\/{2,}/g, '/').replace(/\/+$/, '');
+}
+
+export const isApiKeyBlockedPath = (path: string) => API_KEY_BLOCKED.test(normalizeRoutePath(path));
 
 export interface AccessPayload {
   sub: string;
@@ -71,7 +87,7 @@ export class JwtAuthGuard implements CanActivate {
    * that member's current role. Account-security, billing and key-management routes stay session-only.
    */
   private async authenticateApiKey(key: string, path: string): Promise<AuthUser> {
-    if (API_KEY_BLOCKED.test(path)) throw new ForbiddenException('This endpoint cannot be used with an API key');
+    if (isApiKeyBlockedPath(path)) throw new ForbiddenException('This endpoint cannot be used with an API key');
     const record = await this.prisma.apiKey.findUnique({ where: { keyHash: sha256(key) } });
     if (!record || record.revokedAt) throw new UnauthorizedException('Invalid API key');
     const membership = await this.prisma.membership.findUnique({

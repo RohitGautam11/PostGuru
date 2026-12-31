@@ -68,6 +68,15 @@ export interface PublishInput {
 export interface PublishResult {
   externalId: string;
   permalink?: string | null;
+  /** The platform accepted the post but is still processing it; poll checkPublishStatus until it is live. */
+  processing?: boolean;
+}
+
+export interface PublishStatus {
+  status: 'published' | 'processing' | 'failed';
+  externalId?: string;
+  permalink?: string | null;
+  error?: string;
 }
 
 export interface RemoteComment {
@@ -138,6 +147,8 @@ export interface SocialProvider {
 
   publish(ctx: AccountContext, input: PublishInput): Promise<PublishResult>;
   deletePost?(ctx: AccountContext, externalId: string): Promise<void>;
+  /** For asynchronous publishing (TikTok): reports whether an accepted post went live. */
+  checkPublishStatus?(ctx: AccountContext, externalId: string): Promise<PublishStatus>;
 
   /** `knownPostIds` = posts published via PostGuru, for platforms that cannot list an account's posts. */
   fetchComments?(ctx: AccountContext, knownPostIds: string[]): Promise<RemoteComment[]>;

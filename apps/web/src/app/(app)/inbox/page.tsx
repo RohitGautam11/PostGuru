@@ -1,11 +1,14 @@
 'use client';
 
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { format } from 'date-fns';
 import {
   ArrowLeft,
   BookOpen,
   CheckCheck,
+  CheckSquare,
+  ListChecks,
+  Square,
   ChevronDown,
   CircleAlert,
   Ellipsis,
@@ -35,12 +38,14 @@ import { Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
 import { Avatar, ConfirmDialog, Dropdown, MenuDivider, MenuItem, MenuLabel, PageLoader, Spinner } from '@/components/ui';
 import { api, errorMessage } from '@/lib/api';
+import { mediaSrc } from '@/lib/upload';
 import { C, GRADIENT } from '@/lib/design';
 import { useCan, useMe } from '@/lib/hooks';
 import { PLATFORMS, PROVIDER_ORDER, PlatformBadge } from '@/lib/platforms';
 import type { InboxThread, Provider, ThreadMessage, ThreadNote, ThreadType } from '@/lib/types';
 import { AiReplySuggestions, PresenceBanner, useThreadPresence } from '@/components/inbox/collab';
-import { cn, initials, shortAge, ageLabel } from '@/lib/utils';
+import { cn, initials, newRequestKey, shortAge, ageLabel } from '@/lib/utils';
+import { BulkReplyDialog, CapabilitiesDialog, DeliveryLog } from '@/components/inbox/bulk';
 
 const TYPES: Record<ThreadType, { label: string; color: string }> = {
   comment: { label: 'Comment', color: C.blue },
@@ -234,7 +239,7 @@ function ChatThread({ messages, provider }: { messages: ThreadMessage[]; provide
               >
                 {m.attachments?.map((a, i) => (
                   <a key={i} href={a.url} target="_blank" rel="noreferrer" className="mb-1 block">
-                    {a.type.startsWith('image') ? <img src={a.url} alt="" className="max-h-48 rounded-lg" /> : <span className="underline">Attachment</span>}
+                    {a.type.startsWith('image') ? <img src={mediaSrc(a.url)} alt="" className="max-h-48 rounded-lg" /> : <span className="underline">Attachment</span>}
                   </a>
                 ))}
                 {m.text && <p style={{ fontSize: 14, color: us ? '#fff' : C.ink2, lineHeight: 1.65, whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>{m.text}</p>}
@@ -551,6 +556,10 @@ function ContextPanel({
         </Dropdown>
       </div>
       <NotesSection t={t} canAct={canAct} />
+      <div className="px-5 py-4" style={{ borderBottom: `1px solid ${C.line2}` }}>
+        <p style={{ fontSize: 11, color: C.faint2, fontWeight: 500, textTransform: 'uppercase', letterSpacing: '0.06em', marginBottom: 10 }}>Delivery log</p>
+        <DeliveryLog threadId={t.id} />
+      </div>
       {t.sourcePost && (
         <div className="px-5 py-4" style={{ borderBottom: `1px solid ${C.line2}` }}>
           <p style={sectionLabel}>Source post</p>
@@ -608,7 +617,13 @@ function InboxView() {
   const qc = useQueryClient();
   const canAct = useCan('EDITOR');
   const [filter, setFilter] = useState<Filter>((params.get('filter') as Filter) ?? 'all');
-  const [provider, setProvider] = useState<'all' | Provider>('all');
+  const [providers, setProviders] = useState<Provider[]>([]);
+  const [selecting, setSelecting] = useState(false);
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [bulkOpen, setBulkOpen] = useState(false);
+  const [capsOpen, setCapsOpen] = useState(false);
+  // One idempotency key per composed reply; replaced after each successful send.
+  const replyKey = useRef(newRequestKey());
   const [search, setSearch] = useState('');
   const [debounced, setDebounced] = useState('');
   const [activeId, setActiveId] = useState<string | null>(null);
@@ -624,13 +639,43 @@ function InboxView() {
     return () => clearTimeout(t);
   }, [search]);
 
-  const list = useQuery({
-    queryKey: ['inbox-threads', filter, provider, debounced],
-    queryFn: () =>
-      api<{ items: InboxThread[]; counts: Record<Filter, number> }>('/inbox/threads', { query: { filter, provider: provider === 'all' ? undefined : provider, search: debounced } }),
+  type ThreadPage = { items: InboxThread[]; counts: Record<Filter, number>; nextCursor: string | null };
+  const list = useInfiniteQuery({
+    queryKey: ['inbox-threads', filter, providers.join(','), debounced],
+    queryFn: ({ pageParam }) =>
+      api<ThreadPage>('/inbox/threads', { query: { filter, provider: providers.length ? providers.join(',') : undefined, search: debounced, before: pageParam } }),
+    initialPageParam: undefined as string | undefined,
+    getNextPageParam: (last) => last.nextCursor ?? undefined,
     refetchInterval: 30_000,
   });
-  const items = list.data?.items ?? [];
+  const counts = list.data?.pages[0]?.counts;
+  // Pages can overlap when new activity reorders threads between fetches: keep the first copy of each id.
+  const items = useMemo(() => {
+    const seen = new Set<string>();
+    return (list.data?.pages ?? []).flatMap((p) => p.items).filter((t) => (seen.has(t.id) ? false : (seen.add(t.id), true)));
+  }, [list.data]);
+  const selectedThreads = useMemo(() => items.filter((t) => selected.has(t.id)), [items, selected]);
+  const toggleSelected = (id: string) =>
+    setSelected((s) => {
+      const next = new Set(s);
+      if (next.has(id)) next.delete(id);
+      else if (next.size < 50) next.add(id);
+      else toast.error('You can select up to 50 conversations at once.');
+      return next;
+    });
+  const exitSelect = () => {
+    setSelecting(false);
+    setSelected(new Set());
+  };
+  const bulkUpdate = useMutation({
+    mutationFn: (body: Record<string, unknown>) => api<{ updated: number }>('/inbox/bulk-update', { method: 'POST', body: { threadIds: [...selected], ...body } }),
+    onSuccess: (r) => {
+      toast.success(`Updated ${r.updated} conversation${r.updated === 1 ? '' : 's'}`);
+      refreshAll();
+      exitSelect();
+    },
+    onError: (e) => toast.error(errorMessage(e)),
+  });
   const current = activeId ?? items[0]?.id ?? null;
 
   const thread = useQuery({
@@ -672,12 +717,22 @@ function InboxView() {
     onError: (e) => toast.error(errorMessage(e)),
   });
   const reply = useMutation({
-    mutationFn: (text: string) => api(`/inbox/threads/${current}/reply`, { method: 'POST', body: { text, replyToId: replyTo?.from === 'them' || replyTo?.isNested ? replyTo?.id : undefined } }),
+    mutationFn: (text: string) =>
+      api(`/inbox/threads/${current}/reply`, {
+        method: 'POST',
+        body: { text, requestKey: replyKey.current, replyToId: replyTo?.from === 'them' || replyTo?.isNested ? replyTo?.id : undefined },
+      }),
     onSuccess: () => {
+      replyKey.current = newRequestKey();
       setReplyTo(null);
+      qc.invalidateQueries({ queryKey: ['inbox-deliveries', current] });
       refreshAll();
     },
-    onError: (e) => toast.error(errorMessage(e)),
+    onError: (e) => {
+      replyKey.current = newRequestKey();
+      qc.invalidateQueries({ queryKey: ['inbox-deliveries', current] });
+      toast.error(errorMessage(e));
+    },
   });
   const update = useMutation({
     mutationFn: (body: Record<string, unknown>) => api(`/inbox/threads/${current}`, { method: 'PATCH', body }),
@@ -717,7 +772,7 @@ function InboxView() {
   });
 
   const t = thread.data;
-  const unreadCount = list.data?.counts.unread ?? 0;
+  const unreadCount = counts?.unread ?? 0;
   const quoteUrl = t?.provider === 'X' ? t.messages.find((m) => m.from === 'them')?.permalink ?? null : null;
   const acts: MsgActions = {
     canAct,
@@ -759,6 +814,24 @@ function InboxView() {
           >
             Context
           </button>
+          <button
+            onClick={() => setCapsOpen(true)}
+            className="hidden items-center gap-1.5 rounded-lg px-3 py-1.5 transition-colors hover:bg-white sm:flex"
+            style={{ fontSize: 12, fontWeight: 500, color: C.muted, border: `1px solid ${C.border2}` }}
+            title="What each platform supports"
+          >
+            Platform support
+          </button>
+          {canAct && (
+            <button
+              onClick={() => (selecting ? exitSelect() : setSelecting(true))}
+              className="flex items-center gap-1.5 rounded-lg px-3 py-1.5 transition-colors"
+              style={{ fontSize: 12, fontWeight: 500, color: selecting ? C.blue : C.muted, background: selecting ? C.blueSoft : 'transparent', border: `1px solid ${selecting ? C.blueBorder : C.border2}` }}
+              aria-pressed={selecting}
+            >
+              <ListChecks size={13} /> {selecting ? 'Cancel' : 'Select'}
+            </button>
+          )}
           <button onClick={() => sync.mutate()} disabled={sync.isPending} className="flex items-center justify-center rounded-lg transition-colors hover:bg-white" style={{ width: 32, height: 32, border: `1px solid ${C.border2}` }} title="Sync now">
             <RefreshCw size={13} color={C.faint} className={sync.isPending ? 'animate-spin' : ''} />
           </button>
@@ -780,9 +853,9 @@ function InboxView() {
             </div>
           </div>
           <div className="scrollbar-thin flex items-center overflow-x-auto px-2" style={{ borderBottom: `1px solid ${C.line2}` }}>
-            {FILTERS.filter((f) => f.id !== 'muted' || filter === 'muted' || (list.data?.counts.muted ?? 0) > 0).map((f) => {
+            {FILTERS.filter((f) => f.id !== 'muted' || filter === 'muted' || (counts?.muted ?? 0) > 0).map((f) => {
               const on = filter === f.id;
-              const n = list.data?.counts[f.id] ?? 0;
+              const n = counts?.[f.id] ?? 0;
               return (
                 <button key={f.id} onClick={() => setFilter(f.id)} className="relative flex flex-shrink-0 items-center gap-1 px-2 py-2.5 transition-colors" style={{ fontSize: 11.5, fontWeight: on ? 600 : 400, color: on ? C.ink : C.faint }}>
                   {f.label}
@@ -801,26 +874,56 @@ function InboxView() {
               width="100%"
               trigger={
                 <button className="flex w-full items-center justify-between gap-2 rounded-lg px-3 py-1.5 transition-colors hover:bg-slate-50" style={{ fontSize: 12, fontWeight: 500, background: '#F8FAFC', border: `1px solid ${C.line2}`, color: C.body }}>
-                  <span className="flex items-center gap-2">
-                    {provider !== 'all' && <PlatformBadge provider={provider} size="sm" />}
-                    <span style={{ color: provider !== 'all' ? PLATFORMS[provider].text : C.muted }}>{provider === 'all' ? 'All platforms' : PLATFORMS[provider].short}</span>
+                  <span className="flex min-w-0 items-center gap-1.5">
+                    {providers.map((p) => (
+                      <PlatformBadge key={p} provider={p} size="sm" />
+                    ))}
+                    <span className="truncate" style={{ color: providers.length ? C.ink2 : C.muted }}>
+                      {!providers.length ? 'All platforms' : providers.length === 1 ? PLATFORMS[providers[0]].short : `${providers.length} platforms`}
+                    </span>
                   </span>
                   <ChevronDown size={11} color={C.faint2} />
                 </button>
               }
             >
               <div style={{ padding: '4px 0' }}>
-                <MenuItem active={provider === 'all'} onClick={() => setProvider('all')}>
+                <MenuItem active={!providers.length} onClick={() => setProviders([])}>
                   All platforms
                 </MenuItem>
                 {PROVIDER_ORDER.map((p) => (
-                  <MenuItem key={p} active={provider === p} icon={<PlatformBadge provider={p} size="sm" />} onClick={() => setProvider(p)}>
+                  <MenuItem
+                    key={p}
+                    active={providers.includes(p)}
+                    icon={<PlatformBadge provider={p} size="sm" />}
+                    onClick={() => setProviders((cur) => (cur.includes(p) ? cur.filter((x) => x !== p) : [...cur, p]))}
+                  >
                     {PLATFORMS[p].short}
+                    {providers.includes(p) ? ' ✓' : ''}
                   </MenuItem>
                 ))}
               </div>
             </Dropdown>
           </div>
+          {selecting && (
+            <div className="flex flex-shrink-0 flex-wrap items-center gap-1.5 px-4 py-2.5" style={{ background: C.blueTint, borderBottom: `1px solid ${C.blueBorder}` }}>
+              <button
+                onClick={() => setSelected(selected.size === Math.min(items.length, 50) ? new Set() : new Set(items.slice(0, 50).map((t) => t.id)))}
+                style={{ fontSize: 12, fontWeight: 600, color: C.blue }}
+              >
+                {selected.size ? `${selected.size} selected` : 'Select all'}
+              </button>
+              <span className="flex-1" />
+              <button disabled={!selected.size} onClick={() => setBulkOpen(true)} className="rounded-lg px-2.5 py-1 disabled:opacity-40" style={{ fontSize: 12, fontWeight: 600, color: '#fff', background: C.blue }}>
+                Reply
+              </button>
+              <button disabled={!selected.size || bulkUpdate.isPending} onClick={() => bulkUpdate.mutate({ resolved: true })} className="rounded-lg px-2.5 py-1 disabled:opacity-40" style={{ fontSize: 12, fontWeight: 600, color: C.green, border: `1px solid ${C.greenBorder}`, background: '#fff' }}>
+                Resolve
+              </button>
+              <button disabled={!selected.size || bulkUpdate.isPending} onClick={() => bulkUpdate.mutate({ read: true })} className="rounded-lg px-2.5 py-1 disabled:opacity-40" style={{ fontSize: 12, fontWeight: 600, color: C.body, border: `1px solid ${C.border2}`, background: '#fff' }}>
+                Mark read
+              </button>
+            </div>
+          )}
           <div ref={listRef} className="scrollbar-thin flex-1 overflow-y-auto">
             {list.isLoading ? (
               <div className="flex justify-center py-16">
@@ -830,7 +933,7 @@ function InboxView() {
               <div className="flex items-center justify-center px-6 py-16 text-center">
                 <div>
                   <CircleAlert size={22} color="#DDE3ED" className="mx-auto mb-2" />
-                  <p style={{ fontSize: 13, color: C.faint2 }}>{search || filter !== 'all' || provider !== 'all' ? 'No conversations match' : 'No messages yet. New comments and DMs from your connected accounts appear here.'}</p>
+                  <p style={{ fontSize: 13, color: C.faint2 }}>{search || filter !== 'all' || providers.length ? 'No conversations match' : 'No messages yet. New comments and DMs from your connected accounts appear here.'}</p>
                 </div>
               </div>
             ) : (
@@ -840,10 +943,16 @@ function InboxView() {
                 return (
                   <button
                     key={th.id}
-                    onClick={() => open(th.id)}
+                    onClick={() => (selecting ? toggleSelected(th.id) : open(th.id))}
+                    aria-pressed={selecting ? selected.has(th.id) : undefined}
                     className="flex w-full items-start gap-3 px-4 py-4 text-left transition-all hover:bg-slate-50"
                     style={{ background: on ? C.blueTint : 'transparent', borderBottom: `1px solid ${C.page}`, borderLeft: `2px solid ${on ? p.accent : 'transparent'}` }}
                   >
+                    {selecting && (
+                      <span className="mt-2.5 flex-shrink-0" aria-hidden>
+                        {selected.has(th.id) ? <CheckSquare size={16} color={C.blue} /> : <Square size={16} color={C.faint} />}
+                      </span>
+                    )}
                     <div className="relative mt-0.5 flex-shrink-0">
                       <Avatar name={th.author.name} src={th.author.avatar} size={36} />
                       <div className="absolute -bottom-0.5 -right-0.5">
@@ -873,6 +982,13 @@ function InboxView() {
                   </button>
                 );
               })
+            )}
+            {list.hasNextPage && (
+              <div className="flex justify-center py-3">
+                <button onClick={() => list.fetchNextPage()} disabled={list.isFetchingNextPage} className="rounded-lg px-3 py-1.5 disabled:opacity-50" style={{ fontSize: 12, fontWeight: 600, color: C.blue, border: `1px solid ${C.blueBorder}` }}>
+                  {list.isFetchingNextPage ? 'Loading…' : 'Load older conversations'}
+                </button>
+              </div>
             )}
           </div>
         </div>
@@ -1032,6 +1148,18 @@ function InboxView() {
         )}
       </div>
 
+      <BulkReplyDialog
+        open={bulkOpen}
+        onClose={() => {
+          setBulkOpen(false);
+        }}
+        threads={selectedThreads}
+        onDone={() => {
+          refreshAll();
+          qc.invalidateQueries({ queryKey: ['inbox-deliveries'] });
+        }}
+      />
+      <CapabilitiesDialog open={capsOpen} onClose={() => setCapsOpen(false)} />
       <ConfirmDialog
         open={!!toDelete}
         onClose={() => setToDelete(null)}

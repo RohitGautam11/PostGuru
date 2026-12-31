@@ -4,7 +4,7 @@ import { IsBoolean, IsEnum, IsOptional, IsString, MaxLength, MinLength } from 'c
 import { Throttle } from '@nestjs/throttler';
 import { AuthUser, CurrentUser, MinRole } from '../../common/decorators';
 import { PrismaService } from '../../prisma/prisma.service';
-import { AccountsService } from '../social/accounts.service';
+import { InboxDeliveryService } from './inbox-delivery.service';
 import { SyncService } from '../social/sync.service';
 
 class SendMessageDto {
@@ -22,7 +22,7 @@ const ACCOUNT_SELECT = { id: true, provider: true, name: true, username: true, a
 export class InboxController {
   constructor(
     private readonly prisma: PrismaService,
-    private readonly accounts: AccountsService,
+    private readonly delivery: InboxDeliveryService,
     private readonly sync: SyncService,
   ) {}
 
@@ -86,35 +86,14 @@ export class InboxController {
   @Throttle({ default: { limit: 30, ttl: 60_000 } })
   @Post('conversations/:id/messages')
   async send(@CurrentUser() user: AuthUser, @Param('id') id: string, @Body() dto: SendMessageDto) {
-    const conv = await this.prisma.conversation.findFirst({
-      where: { id, workspaceId: user.workspaceId },
-      include: { socialAccount: true },
-    });
-    if (!conv) throw new NotFoundException('Conversation not found');
-
-    const result = await this.accounts.withProvider(conv.socialAccount, async (ctx, provider) => {
-      if (!provider.sendMessage) throw new BadRequestException(`${provider.displayName} does not support direct messages`);
-      return provider.sendMessage(ctx, { externalId: conv.externalId, participantExternalId: conv.participantExternalId }, dto.text);
-    });
-
-    const now = new Date();
-    const [message] = await this.prisma.$transaction([
-      this.prisma.message.create({
-        data: {
-          conversationId: conv.id,
-          externalId: result.externalId,
-          direction: 'OUTBOUND',
-          text: dto.text,
-          senderName: user.name,
-          sentAt: now,
-        },
-      }),
-      this.prisma.conversation.update({
-        where: { id: conv.id },
-        data: { lastMessageAt: now, lastMessagePreview: dto.text.slice(0, 200), unreadCount: 0 },
-      }),
-    ]);
-    return message;
+    // Same path as the unified inbox: plan checks, delivery log and honest errors.
+    const result = await this.delivery.send(user, `dm_${id}`, dto.text);
+    if (result.status === 'SENT') {
+      const message = await this.prisma.message.findFirst({ where: { conversationId: id, direction: 'OUTBOUND' }, orderBy: { createdAt: 'desc' } });
+      return message ?? { ok: true };
+    }
+    if (result.error === 'Conversation not found') throw new NotFoundException(result.error);
+    throw new BadRequestException(result.error ?? 'Sending failed');
   }
 
   @Patch('conversations/:id')

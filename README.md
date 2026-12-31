@@ -17,6 +17,8 @@ PostGuru/
 │   ├── api/   NestJS 10 + Prisma + PostgreSQL   → Vercel project #1 (serverless) or Docker
 │   └── web/   Next.js 14 (App Router) + Tailwind  → Vercel project #2
 ├── docs/SOCIAL_PLATFORMS.md   ← step-by-step: connecting every social platform
+├── docs/EMAIL_MARKETING.md    ← email campaigns: SMTP, webhooks, limits, compliance
+├── docs/IMPLEMENTATION_STATUS.md ← audit fixes, tests run, missing credentials
 ├── docker-compose.yml         ← local PostgreSQL
 └── .github/workflows/scheduler.yml  ← free cron alternative
 ```
@@ -77,12 +79,12 @@ cp apps/web/.env.example apps/web/.env.local
 
 npm --prefix apps/api run prisma:deploy   # create the tables
 npm run dev:api                           # http://localhost:4000/api
-npm run dev:web                           # http://localhost:3000
+npm run dev:web                           # http://localhost:3002
 ```
 
-Open http://localhost:3000 (or the port in `apps/web/package.json`), create an account, then go to **Connect Account** to connect platforms. `apps/api/.env` is loaded automatically by `npm run dev:api` / `npm start`. Set `ENABLE_INTERNAL_SCHEDULER=true` in `apps/api/.env` so scheduled posts publish locally without a cron.
+Open http://localhost:3002 (the port in `apps/web/package.json`), create an account, then go to **Connect Account** to connect platforms. `apps/api/.env` is loaded automatically by `npm run dev:api` / `npm start`. Set `ENABLE_INTERNAL_SCHEDULER=true` in `apps/api/.env` so scheduled posts publish locally without a cron.
 
-> Most platforms require **HTTPS** redirect URIs and **publicly reachable media URLs** (Instagram, Facebook and LinkedIn fetch your images from the URL). For local OAuth testing, expose the web app with a tunnel such as `ngrok http 3000` or `cloudflared tunnel`, set `WEB_URL` to the tunnel URL, and use S3/R2 storage.
+> Most platforms require **HTTPS** redirect URIs and **publicly reachable media URLs** (Instagram, Facebook and LinkedIn fetch your images from the URL). For local OAuth testing, expose the web app with a tunnel such as `ngrok http 3002` or `cloudflared tunnel`, set `WEB_URL` to the tunnel URL, and use S3/R2 storage.
 
 ---
 

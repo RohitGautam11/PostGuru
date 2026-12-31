@@ -80,8 +80,8 @@ export class IntegrationsController {
     if (error) return back({ error: errorDescription || error });
     if (!code || !state) return back({ error: 'Missing authorization code' });
 
-    const stored = await this.prisma.oAuthState.findUnique({ where: { id: state } });
-    if (stored) await this.prisma.oAuthState.delete({ where: { id: state } }); // single use
+    // Single use, consumed atomically (audit PG-04): DELETE … RETURNING lets exactly one callback win the state.
+    const stored = await this.prisma.oAuthState.delete({ where: { id: state } }).catch(() => null);
     if (!stored || stored.expiresAt < new Date() || stored.provider !== key.toUpperCase()) {
       return back({ error: 'The connection request expired or is invalid. Please try again.' });
     }

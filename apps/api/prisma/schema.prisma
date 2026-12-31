@@ -51,6 +51,8 @@ enum PostStatus {
 enum TargetStatus {
   PENDING
   PUBLISHING
+  /// Accepted by the platform, which is still processing it (e.g. TikTok video processing). Not yet live.
+  PROCESSING
   PUBLISHED
   FAILED
 }
@@ -84,44 +86,49 @@ enum Sentiment {
 }
 
 model User {
-  id                 String               @id @default(cuid())
-  email              String               @unique
-  passwordHash       String
-  name               String
-  avatarUrl          String?
-  timezone           String               @default("UTC")
-  jobTitle           String?
-  googleId           String?              @unique
-  passwordChangedAt  DateTime?
-  notificationPrefs  Json?
+  id                    String               @id @default(cuid())
+  email                 String               @unique
+  passwordHash          String
+  name                  String
+  avatarUrl             String?
+  timezone              String               @default("UTC")
+  jobTitle              String?
+  googleId              String?              @unique
+  passwordChangedAt     DateTime?
+  /// false for accounts created with Google that never set a password (they re-authenticate with Google).
+  hasPassword           Boolean              @default(true)
+  notificationPrefs     Json?
   /// TOTP secret, AES-256-GCM encrypted. Set during setup; 2FA is active only once twoFactorEnabledAt is set.
-  twoFactorSecret    String?
-  twoFactorEnabledAt DateTime?
+  twoFactorSecret       String?
+  twoFactorEnabledAt    DateTime?
   /// sha256 hashes of unused single-use recovery codes
-  twoFactorRecovery  String[]             @default([])
-  createdAt          DateTime             @default(now())
-  updatedAt          DateTime             @updatedAt
-  memberships        Membership[]
-  refreshTokens      RefreshToken[]
-  notifications      Notification[]
-  posts              Post[]
-  resetTokens        PasswordResetToken[]
+  twoFactorRecovery     String[]             @default([])
+  createdAt             DateTime             @default(now())
+  updatedAt             DateTime             @updatedAt
+  memberships           Membership[]
+  refreshTokens         RefreshToken[]
+  notifications         Notification[]
+  posts                 Post[]
+  resetTokens           PasswordResetToken[]
+  presence              ThreadPresence[]
+  assignedConversations Conversation[]       @relation("ConversationAssignee")
+  assignedComments      Comment[]            @relation("CommentAssignee")
 }
 
 model Workspace {
-  id                     String          @id @default(cuid())
+  id                     String             @id @default(cuid())
   name                   String
-  plan                   Plan            @default(FREE)
-  stripeCustomerId       String?         @unique
-  stripeSubscriptionId   String?         @unique
+  plan                   Plan               @default(FREE)
+  stripeCustomerId       String?            @unique
+  stripeSubscriptionId   String?            @unique
   subscriptionStatus     String?
   currentPeriodEnd       DateTime?
   /// Reusable "invite by link" token, encrypted so admins can view and copy it again. Null = link disabled.
   inviteLinkToken        String?
-  inviteLinkHash         String?         @unique
-  inviteLinkRole         Role            @default(EDITOR)
+  inviteLinkHash         String?            @unique
+  inviteLinkRole         Role               @default(EDITOR)
   /// AI Growth Assistant usage for the current calendar month ("YYYY-MM").
-  aiCreditsUsed          Int             @default(0)
+  aiCreditsUsed          Int                @default(0)
   aiCreditsMonth         String?
   /// Billing / GST details used on tax invoices.
   billingProvider        String?
@@ -130,10 +137,10 @@ model Workspace {
   billingGstin           String?
   billingAddress         String?
   billingState           String?
-  billingCountry         String?         @default("IN")
-  razorpaySubscriptionId String?         @unique
-  createdAt              DateTime        @default(now())
-  updatedAt              DateTime        @updatedAt
+  billingCountry         String?            @default("IN")
+  razorpaySubscriptionId String?            @unique
+  createdAt              DateTime           @default(now())
+  updatedAt              DateTime           @updatedAt
   memberships            Membership[]
   invitations            Invitation[]
   accounts               SocialAccount[]
@@ -147,6 +154,14 @@ model Workspace {
   threadNotes            ThreadNote[]
   mutedContacts          MutedContact[]
   invoices               Invoice[]
+  refreshTokens          RefreshToken[]
+  presence               ThreadPresence[]
+  inboxDeliveries        InboxDelivery[]
+  mediaBlobs             MediaBlob[]
+  emailContacts          EmailContact[]
+  emailSuppressions      EmailSuppression[]
+  emailTemplates         EmailTemplate[]
+  emailCampaigns         EmailCampaign[]
 }
 
 model Membership {
@@ -187,8 +202,10 @@ model RefreshToken {
   ip          String?
   createdAt   DateTime  @default(now())
   user        User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
 
   @@index([userId])
+  @@index([workspaceId])
 }
 
 model OAuthState {
@@ -205,29 +222,34 @@ model OAuthState {
 }
 
 model SocialAccount {
-  id             String          @id @default(cuid())
-  workspaceId    String
-  provider       Provider
-  externalId     String
-  name           String
-  username       String?
-  avatarUrl      String?
-  accessToken    String
-  refreshToken   String?
-  tokenExpiresAt DateTime?
-  scopes         String[]
-  metadata       Json?
-  status         AccountStatus   @default(CONNECTED)
-  statusMessage  String?
-  followers      Int?
-  lastSyncedAt   DateTime?
-  createdAt      DateTime        @default(now())
-  updatedAt      DateTime        @updatedAt
-  workspace      Workspace       @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
-  targets        PostTarget[]
-  conversations  Conversation[]
-  comments       Comment[]
-  metrics        AccountMetric[]
+  id              String          @id @default(cuid())
+  workspaceId     String
+  provider        Provider
+  externalId      String
+  name            String
+  username        String?
+  avatarUrl       String?
+  accessToken     String
+  refreshToken    String?
+  tokenExpiresAt  DateTime?
+  scopes          String[]
+  metadata        Json?
+  status          AccountStatus   @default(CONNECTED)
+  statusMessage   String?
+  followers       Int?
+  lastSyncedAt    DateTime?
+  /// Outcome of the last sync (OK, PARTIAL, FAILED) and its error, so a failed initial sync is visible and retryable.
+  lastSyncStatus  String?
+  lastSyncError   String?
+  createdAt       DateTime        @default(now())
+  updatedAt       DateTime        @updatedAt
+  workspace       Workspace       @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  targets         PostTarget[]
+  conversations   Conversation[]
+  comments        Comment[]
+  metrics         AccountMetric[]
+  mutedContacts   MutedContact[]
+  inboxDeliveries InboxDelivery[]
 
   @@unique([workspaceId, provider, externalId])
   @@index([provider, externalId])
@@ -250,23 +272,26 @@ model MediaAsset {
 }
 
 model Post {
-  id          String       @id @default(cuid())
-  workspaceId String
-  authorId    String?
-  content     String       @db.Text
-  media       Json         @default("[]")
-  link        String?
-  overrides   Json?
-  status      PostStatus   @default(DRAFT)
-  scheduledAt DateTime?
-  publishedAt DateTime?
-  lockedAt    DateTime?
-  createdAt   DateTime     @default(now())
-  updatedAt   DateTime     @updatedAt
-  workspace   Workspace    @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
-  author      User?        @relation(fields: [authorId], references: [id], onDelete: SetNull)
-  targets     PostTarget[]
+  id             String       @id @default(cuid())
+  workspaceId    String
+  authorId       String?
+  content        String       @db.Text
+  media          Json         @default("[]")
+  link           String?
+  overrides      Json?
+  status         PostStatus   @default(DRAFT)
+  scheduledAt    DateTime?
+  publishedAt    DateTime?
+  lockedAt       DateTime?
+  /// Client-generated key for duplicate-submission protection on create.
+  idempotencyKey String?
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+  workspace      Workspace    @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  author         User?        @relation(fields: [authorId], references: [id], onDelete: SetNull)
+  targets        PostTarget[]
 
+  @@unique([workspaceId, idempotencyKey])
   @@index([workspaceId, status])
   @@index([status, scheduledAt])
   @@index([workspaceId, scheduledAt])
@@ -315,6 +340,7 @@ model Conversation {
   updatedAt             DateTime           @updatedAt
   workspace             Workspace          @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
   socialAccount         SocialAccount      @relation(fields: [socialAccountId], references: [id], onDelete: Cascade)
+  assignee              User?              @relation("ConversationAssignee", fields: [assigneeId], references: [id], onDelete: SetNull)
   messages              Message[]
 
   @@unique([socialAccountId, externalId])
@@ -324,7 +350,8 @@ model Conversation {
 model Message {
   id             String           @id @default(cuid())
   conversationId String
-  externalId     String?
+  /// Provider message id; "gen:<hash>" when the provider omits one; "local:<id>" for a sent reply whose id is not known yet.
+  externalId     String
   direction      MessageDirection
   text           String           @db.Text
   attachments    Json?
@@ -364,10 +391,12 @@ model Comment {
   updatedAt        DateTime      @updatedAt
   workspace        Workspace     @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
   socialAccount    SocialAccount @relation(fields: [socialAccountId], references: [id], onDelete: Cascade)
+  assignee         User?         @relation("CommentAssignee", fields: [assigneeId], references: [id], onDelete: SetNull)
 
   @@unique([socialAccountId, externalId])
   @@index([workspaceId, postedAt])
   @@index([workspaceId, status])
+  @@index([socialAccountId, externalPostId])
 }
 
 model AccountMetric {
@@ -444,14 +473,15 @@ model ThreadNote {
 
 /// Contacts whose new messages and comments are kept out of the inbox.
 model MutedContact {
-  id              String    @id @default(cuid())
+  id              String        @id @default(cuid())
   workspaceId     String
   socialAccountId String
   externalId      String
   name            String
   mutedById       String?
-  createdAt       DateTime  @default(now())
-  workspace       Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  createdAt       DateTime      @default(now())
+  workspace       Workspace     @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  socialAccount   SocialAccount @relation(fields: [socialAccountId], references: [id], onDelete: Cascade)
 
   @@unique([socialAccountId, externalId])
   @@index([workspaceId])
@@ -570,9 +600,236 @@ model ThreadPresence {
   userId      String
   workspaceId String
   userName    String
-  action      String   @default("viewing")
-  updatedAt   DateTime @updatedAt
+  action      String    @default("viewing")
+  updatedAt   DateTime  @updatedAt
+  user        User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
 
   @@id([threadId, userId])
   @@index([workspaceId, threadId])
+}
+
+/// Media bytes for the "db" storage driver (persistent on serverless hosting without an object store).
+model MediaBlob {
+  key         String    @id
+  workspaceId String
+  mimeType    String
+  size        Int
+  data        Bytes
+  createdAt   DateTime  @default(now())
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@index([workspaceId])
+}
+
+/// One outbound inbox action (reply, DM) per thread: the delivery log and duplicate-submission guard.
+model InboxDelivery {
+  id              String        @id @default(cuid())
+  workspaceId     String
+  socialAccountId String
+  /// Inbox thread id ("dm_<id>" / "cm_<id>")
+  threadId        String
+  provider        Provider
+  kind            String
+  text            String        @db.Text
+  /// PENDING, SENT, FAILED or UNSUPPORTED
+  status          String        @default("PENDING")
+  error           String?
+  externalId      String?
+  /// Client request key: the same key and thread never sends twice.
+  requestKey      String?
+  userId          String?
+  userName        String?
+  attempts        Int           @default(0)
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @updatedAt
+  workspace       Workspace     @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  socialAccount   SocialAccount @relation(fields: [socialAccountId], references: [id], onDelete: Cascade)
+
+  @@unique([workspaceId, threadId, requestKey])
+  @@index([workspaceId, createdAt])
+  @@index([workspaceId, threadId])
+}
+
+// ─── Email marketing ───────────────────────────────────────────────────────
+
+enum EmailCampaignStatus {
+  DRAFT
+  SCHEDULED
+  SENDING
+  SENT
+  CANCELLED
+  FAILED
+}
+
+enum EmailRecipientStatus {
+  QUEUED
+  SENDING
+  SENT
+  DELIVERED
+  BOUNCED
+  FAILED
+  SKIPPED
+  CANCELLED
+}
+
+/// A person the workspace may email. Imported from CSV; consent is recorded per contact.
+model EmailContact {
+  id             String                   @id @default(cuid())
+  workspaceId    String
+  email          String
+  name           String?
+  /// Extra CSV columns, available as {{column}} in templates.
+  fields         Json?
+  consent        Boolean                  @default(false)
+  consentSource  String?
+  consentAt      DateTime?
+  unsubscribedAt DateTime?
+  createdAt      DateTime                 @default(now())
+  updatedAt      DateTime                 @updatedAt
+  workspace      Workspace                @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  recipients     EmailCampaignRecipient[]
+
+  @@unique([workspaceId, email])
+  @@index([workspaceId, createdAt])
+}
+
+/// Addresses that must never be emailed again by this workspace (unsubscribed, bounced, complained, manual).
+model EmailSuppression {
+  id          String    @id @default(cuid())
+  workspaceId String
+  email       String
+  reason      String
+  detail      String?
+  createdAt   DateTime  @default(now())
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@unique([workspaceId, email])
+}
+
+model EmailTemplate {
+  id          String    @id @default(cuid())
+  workspaceId String
+  name        String
+  subject     String
+  body        String    @db.Text
+  createdById String?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@index([workspaceId])
+}
+
+model EmailCampaign {
+  id             String                   @id @default(cuid())
+  workspaceId    String
+  createdById    String?
+  name           String
+  /// Subject and body templates; {{name}}, {{email}} and any CSV column are replaced per recipient.
+  subject        String
+  body           String                   @db.Text
+  fromName       String?
+  replyTo        String?
+  /// Use each row's own subject/message columns from the CSV when present.
+  useRowContent  Boolean                  @default(false)
+  status         EmailCampaignStatus      @default(DRAFT)
+  scheduledAt    DateTime?
+  startedAt      DateTime?
+  completedAt    DateTime?
+  cancelledAt    DateTime?
+  lockedAt       DateTime?
+  lastError      String?
+  idempotencyKey String?
+  createdAt      DateTime                 @default(now())
+  updatedAt      DateTime                 @updatedAt
+  workspace      Workspace                @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  recipients     EmailCampaignRecipient[]
+  events         EmailEvent[]
+
+  @@unique([workspaceId, idempotencyKey])
+  @@index([workspaceId, createdAt])
+  @@index([status, scheduledAt])
+}
+
+model EmailCampaignRecipient {
+  id            String               @id @default(cuid())
+  campaignId    String
+  workspaceId   String
+  contactId     String?
+  email         String
+  name          String?
+  /// Row values from the CSV (name, subject, message and extra columns) used for personalization.
+  data          Json?
+  status        EmailRecipientStatus @default(QUEUED)
+  attempts      Int                  @default(0)
+  error         String?
+  messageId     String?
+  lockedAt      DateTime?
+  nextAttemptAt DateTime?
+  sentAt        DateTime?
+  deliveredAt   DateTime?
+  bouncedAt     DateTime?
+  createdAt     DateTime             @default(now())
+  updatedAt     DateTime             @updatedAt
+  campaign      EmailCampaign        @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  contact       EmailContact?        @relation(fields: [contactId], references: [id], onDelete: SetNull)
+  events        EmailEvent[]
+
+  @@unique([campaignId, email])
+  @@index([campaignId, status])
+  @@index([workspaceId, sentAt])
+  @@index([messageId])
+}
+
+/// Delivery timeline for each recipient (queued, sent, failed, retried, delivered, bounced, unsubscribed).
+model EmailEvent {
+  id          String                  @id @default(cuid())
+  campaignId  String
+  recipientId String?
+  type        String
+  detail      String?
+  createdAt   DateTime                @default(now())
+  campaign    EmailCampaign           @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  recipient   EmailCampaignRecipient? @relation(fields: [recipientId], references: [id], onDelete: Cascade)
+
+  @@index([campaignId, createdAt])
+  @@index([recipientId])
+}
+
+/// Who did what, for privileged and destructive actions (deletions, admin changes, campaign sends).
+model AuditLog {
+  id          String   @id @default(cuid())
+  workspaceId String?
+  actorId     String?
+  actorEmail  String?
+  action      String
+  targetType  String
+  targetId    String?
+  /// SUCCESS or FAILURE
+  outcome     String   @default("SUCCESS")
+  detail      Json?
+  ip          String?
+  createdAt   DateTime @default(now())
+
+  @@index([workspaceId, createdAt])
+  @@index([action, createdAt])
+}
+
+/// Outbox for notification emails: each email is tracked and retried instead of being silently dropped.
+model NotificationEmail {
+  id            String    @id @default(cuid())
+  userId        String?
+  to            String
+  subject       String
+  payload       Json
+  /// PENDING, SENT, FAILED or SKIPPED (no email provider configured)
+  status        String    @default("PENDING")
+  attempts      Int       @default(0)
+  error         String?
+  nextAttemptAt DateTime  @default(now())
+  sentAt        DateTime?
+  createdAt     DateTime  @default(now())
+
+  @@index([status, nextAttemptAt])
 }

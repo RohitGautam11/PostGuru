@@ -57,6 +57,22 @@ function ProfileTab() {
   const [revokeOpen, setRevokeOpen] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [deletePw, setDeletePw] = useState('');
+  const params = useSearchParams();
+  const router = useRouter();
+  // Google-only accounts have no password: deletion is confirmed by signing in with Google again (PG-24).
+  const googleOnly = me?.user.hasPassword === false;
+  const [googleConfirmed, setGoogleConfirmed] = useState(false);
+  useEffect(() => {
+    const ok = params.get('reauth') === '1';
+    const err = params.get('reauthError');
+    if (!ok && !err) return;
+    if (ok) {
+      setGoogleConfirmed(true);
+      setDeleteOpen(true);
+      toast.success('Google confirmed. You have 10 minutes to delete your account.');
+    } else if (err) toast.error(err);
+    router.replace('/settings?tab=profile', { scroll: false });
+  }, [params, router]);
 
   useEffect(() => {
     if (!me) return;
@@ -103,7 +119,7 @@ function ProfileTab() {
     onError: (e) => toast.error(errorMessage(e)),
   });
   const del = useMutation({
-    mutationFn: () => api('/users/me/delete', { method: 'POST', body: { password: deletePw } }),
+    mutationFn: () => api('/users/me/delete', { method: 'POST', body: googleOnly ? {} : { password: deletePw } }),
     onSuccess: () => (window.location.href = '/signup'),
     onError: (e) => toast.error(errorMessage(e)),
   });
@@ -284,17 +300,32 @@ function ProfileTab() {
       <ConfirmDialog
         open={deleteOpen}
         onClose={() => setDeleteOpen(false)}
-        onConfirm={() => del.mutate()}
+        onConfirm={() => {
+          if (googleOnly && !googleConfirmed) {
+            // Leaves the app for Google; the callback returns here with ?reauth=1.
+            window.location.href = '/api/auth/google?intent=reauth';
+            return;
+          }
+          del.mutate();
+        }}
         loading={del.isPending}
         danger
         icon={<Trash2 size={15} color={C.red} />}
         title="Delete your account?"
-        description="This cannot be undone. Enter your password to confirm."
-        confirmLabel="Delete forever"
+        description={
+          googleOnly
+            ? googleConfirmed
+              ? 'This cannot be undone. Your Google sign-in was confirmed.'
+              : 'This cannot be undone. Your account signs in with Google, so confirm with Google first.'
+            : 'This cannot be undone. Enter your password to confirm.'
+        }
+        confirmLabel={googleOnly && !googleConfirmed ? 'Confirm with Google' : 'Delete forever'}
       >
-        <div className="mt-4" style={{ paddingLeft: 48 }}>
-          <TextInput type="password" placeholder="Password" value={deletePw} onChange={(e) => setDeletePw(e.target.value)} />
-        </div>
+        {!googleOnly && (
+          <div className="mt-4" style={{ paddingLeft: 48 }}>
+            <TextInput type="password" autoComplete="current-password" placeholder="Password" value={deletePw} onChange={(e) => setDeletePw(e.target.value)} />
+          </div>
+        )}
       </ConfirmDialog>
     </div>
   );

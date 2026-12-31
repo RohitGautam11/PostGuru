@@ -209,6 +209,17 @@ function ConnectView() {
                         <p className="truncate" style={{ fontSize: 12, color: C.faint, marginTop: 2 }}>
                           {a.name} · {compact(a.followers)} followers · {a.lastSyncedAt ? `synced ${timeAgo(a.lastSyncedAt)}` : 'not synced yet'}
                         </p>
+                        {state === 'active' && a.lastSyncStatus && a.lastSyncStatus !== 'OK' && (
+                          <p className="flex items-center gap-1.5" style={{ fontSize: 11.5, color: a.lastSyncStatus === 'FAILED' ? C.red : C.amber, marginTop: 2 }}>
+                            <span className="min-w-0 truncate" title={a.lastSyncError ?? undefined}>
+                              Last sync {a.lastSyncStatus === 'FAILED' ? 'failed' : 'partly failed'}
+                              {a.lastSyncError ? `: ${a.lastSyncError}` : ''}
+                            </span>
+                            <button onClick={() => sync.mutate(a.id)} disabled={sync.isPending} className="flex-shrink-0 underline disabled:opacity-50" style={{ fontWeight: 600 }}>
+                              Retry
+                            </button>
+                          </p>
+                        )}
                         {state !== 'active' && a.statusMessage && (
                           <p className="truncate" style={{ fontSize: 11.5, color: C.amber, marginTop: 2 }} title={a.statusMessage}>
                             {a.statusMessage}
