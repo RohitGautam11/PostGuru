@@ -130,6 +130,9 @@ model Workspace {
   /// AI Growth Assistant usage for the current calendar month ("YYYY-MM").
   aiCreditsUsed          Int                @default(0)
   aiCreditsMonth         String?
+  /// Founding-member offer: a longer free trial than TRIAL_DAYS. Null = the standard trial.
+  trialEndsOverride      DateTime?
+  foundingMember         Boolean            @default(false)
   /// Billing / GST details used on tax invoices.
   billingProvider        String?
   billingCurrency        String?
@@ -832,4 +835,39 @@ model NotificationEmail {
   createdAt     DateTime  @default(now())
 
   @@index([status, nextAttemptAt])
+}
+
+/// Messages from the public Contact page (founding offer, done-for-you services, demos, partnerships).
+model ContactRequest {
+  id           String   @id @default(cuid())
+  name         String
+  email        String
+  company      String?
+  phone        String?
+  interest     String   @default("FOUNDING_TRIAL")
+  services     String[] @default([])
+  message      String   @db.Text
+  feedbackOk   Boolean  @default(false)
+  /// Founding slot number if this request claimed one (1..FOUNDING_SLOTS).
+  foundingSlot Int?
+  status       String   @default("NEW")
+  adminNote    String?
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  @@index([status, createdAt])
+  @@index([email])
+}
+
+/// The first FOUNDING_SLOTS people (by email) who contact us or create an account get an extended free trial.
+model FoundingMember {
+  id          String   @id @default(cuid())
+  email       String   @unique
+  name        String
+  slot        Int      @unique
+  source      String
+  userId      String?
+  workspaceId String?
+  trialMonths Int
+  createdAt   DateTime @default(now())
 }

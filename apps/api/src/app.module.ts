@@ -25,6 +25,7 @@ import { WebhooksController } from './modules/webhooks/webhooks.controller';
 import { WorkspacesModule } from './modules/workspaces/workspaces.module';
 import { ComplianceController } from './modules/compliance/compliance.controller';
 import { FeedbackModule } from './modules/feedback/feedback.controller';
+import { ContactModule } from './modules/contact/contact.controller';
 import { PublicController } from './modules/public/public.controller';
 import { PrismaModule } from './prisma/prisma.module';
 import { PrismaService } from './prisma/prisma.service';
@@ -58,6 +59,7 @@ class HealthController {
     EngagementModule,
     GrowthModule,
     FeedbackModule,
+    ContactModule,
     EmailMarketingModule,
   ],
   controllers: [

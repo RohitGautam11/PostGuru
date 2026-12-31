@@ -3,6 +3,7 @@ import type { Metadata } from 'next';
 import { cookies } from 'next/headers';
 import Link from 'next/link';
 import { redirect } from 'next/navigation';
+import { FoundingOfferSection, spotsLabel } from '@/components/public/founding-offer';
 import { SiteShell } from '@/components/public/site-shell';
 import { getPublicConfig } from '@/lib/public-config';
 
@@ -26,6 +27,7 @@ export default async function Home() {
   if (cookies().has('sh_rt')) redirect('/dashboard');
   const config = await getPublicConfig();
   const plans = config.plans;
+  const founding = config.founding?.enabled ? config.founding : null;
 
   return (
     <SiteShell config={config}>
@@ -34,6 +36,11 @@ export default async function Home() {
           <span className="inline-flex items-center gap-1.5 rounded-full border border-violet-200 bg-violet-50 px-3 py-1 text-[12px] font-semibold text-violet-700">
             <FlaskConical size={13} /> Open beta: every feature free while we test
           </span>
+        )}
+        {founding && founding.remaining > 0 && (
+          <Link href="#founding" className="ml-2 inline-flex items-center gap-1.5 rounded-full border border-blue-200 bg-blue-50 px-3 py-1 text-[12px] font-semibold text-blue-700 hover:bg-blue-100">
+            First {founding.slots} users get {founding.months} months free · {spotsLabel(founding)}
+          </Link>
         )}
         <h1 className="mx-auto mt-5 max-w-3xl text-4xl font-extrabold tracking-tight text-slate-900 sm:text-6xl">
           Your social media, <span className="bg-gradient-to-r from-blue-600 to-violet-600 bg-clip-text text-transparent">managed like a guru</span>
@@ -107,14 +114,21 @@ export default async function Home() {
         </section>
       )}
 
+      {founding && <FoundingOfferSection offer={founding} trialDays={config.trialDays} monthlyInr={plans.find((p) => p.key === 'PRO')?.priceMonthlyInr} />}
+
       <section className="mx-auto max-w-3xl px-4 py-20 text-center sm:px-6">
         <h2 className="text-2xl font-extrabold tracking-tight text-slate-900">Help shape what we build next</h2>
         <p className="mt-3 text-[15px] leading-relaxed text-slate-600">
           Every beta tester can send feedback from inside the app and upvote features on our public roadmap.
         </p>
-        <Link href="/roadmap" className="mt-6 inline-block rounded-xl border border-slate-200 bg-white px-5 py-2.5 text-[13px] font-semibold text-slate-700 hover:bg-slate-50">
-          View the roadmap
-        </Link>
+        <div className="mt-6 flex flex-wrap justify-center gap-3">
+          <Link href="/roadmap" className="inline-block rounded-xl border border-slate-200 bg-white px-5 py-2.5 text-[13px] font-semibold text-slate-700 hover:bg-slate-50">
+            View the roadmap
+          </Link>
+          <Link href="/contact" className="inline-block rounded-xl bg-slate-900 px-5 py-2.5 text-[13px] font-semibold text-white hover:opacity-90">
+            Contact us
+          </Link>
+        </div>
       </section>
     </SiteShell>
   );

@@ -51,6 +51,9 @@ const schema = z.object({
   BETA_ALL_ACCESS: bool,
   /** Comma-separated emails that can open the admin console (feedback, beta testers, deletion requests). */
   ADMIN_EMAILS: z.string().default(''),
+  /** Founding-member offer: the first N people (Contact form or sign-up) get FOUNDING_TRIAL_MONTHS free. 0 turns it off. */
+  FOUNDING_SLOTS: z.coerce.number().int().min(0).default(50),
+  FOUNDING_TRIAL_MONTHS: z.coerce.number().int().min(1).max(24).default(3),
 
   /** Supplier details printed on GST invoices and the legal pages. Keep identical to your GST REG-06. */
   COMPANY_LEGAL_NAME: z.string().default('PostGuru'),

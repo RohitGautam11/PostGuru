@@ -134,6 +134,7 @@ export class BillingController {
       trial: limits.trial,
       beta: limits.beta,
       trialEndsAt: trialEndsAt(ws),
+      foundingMember: ws.foundingMember,
       status: ws.subscriptionStatus,
       currentPeriodEnd: ws.currentPeriodEnd,
       billingProvider: ws.billingProvider,

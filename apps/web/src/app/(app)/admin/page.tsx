@@ -19,6 +19,8 @@ interface Overview {
   openFeedback: number;
   pendingTesters: number;
   pendingDeletions: number;
+  newContacts?: number;
+  foundingMembers?: number;
   accountsByProvider: { provider: string; count: number }[];
 }
 interface Feedback {
@@ -51,6 +53,38 @@ interface Tester {
   status: string;
   createdAt: string;
 }
+interface ContactRequest {
+  id: string;
+  name: string;
+  email: string;
+  company: string | null;
+  phone: string | null;
+  interest: string;
+  services: string[];
+  message: string;
+  feedbackOk: boolean;
+  foundingSlot: number | null;
+  status: string;
+  adminNote: string | null;
+  createdAt: string;
+}
+interface FoundingMember {
+  id: string;
+  email: string;
+  name: string;
+  slot: number;
+  source: string;
+  workspaceId: string | null;
+  trialMonths: number;
+  createdAt: string;
+}
+interface ContactsData {
+  requests: ContactRequest[];
+  founding: { enabled: boolean; slots: number; claimed: number; remaining: number; months: number };
+  members: FoundingMember[];
+}
+const INTEREST: Record<string, string> = { FOUNDING_TRIAL: 'Founding trial', SERVICES: 'Services', DEMO: 'Demo', PARTNERSHIP: 'Partnership', OTHER: 'Other' };
+const SERVICE: Record<string, string> = { ONBOARDING: 'Onboarding call', ACCOUNT_SETUP: 'Account setup', CONTENT_CALENDAR: 'Content calendar', MIGRATION: 'Migration', TEAM_TRAINING: 'Team training', PRIORITY_SUPPORT: 'Priority support' };
 interface Deletion {
   id: string;
   confirmationCode: string;
@@ -63,7 +97,7 @@ interface Deletion {
 }
 
 const STATUSES = ['NEW', 'UNDER_REVIEW', 'PLANNED', 'IN_PROGRESS', 'DONE', 'DECLINED'];
-const TABS = ['feedback', 'testers', 'deletions'] as const;
+const TABS = ['feedback', 'contacts', 'testers', 'deletions'] as const;
 const select = { fontSize: 12, border: `1px solid ${C.border2}`, borderRadius: 8, padding: '4px 8px', background: '#fff', color: C.ink } as const;
 
 export default function AdminPage() {
@@ -75,6 +109,7 @@ export default function AdminPage() {
   const feedback = useQuery({ queryKey: ['admin', 'feedback'], queryFn: () => api<Feedback[]>('/admin/feedback'), enabled: isAdmin && tab === 'feedback' });
   const testers = useQuery({ queryKey: ['admin', 'testers'], queryFn: () => api<Tester[]>('/admin/beta-testers'), enabled: isAdmin && tab === 'testers' });
   const betaLinks = useQuery({ queryKey: ['admin', 'beta-links'], queryFn: () => api<{ meta: string | null; threads: string | null }>('/admin/beta-links'), enabled: isAdmin && tab === 'testers' });
+  const contacts = useQuery({ queryKey: ['admin', 'contacts'], queryFn: () => api<ContactsData>('/admin/contacts'), enabled: isAdmin && tab === 'contacts' });
   const deletions = useQuery({ queryKey: ['admin', 'deletions'], queryFn: () => api<Deletion[]>('/admin/deletion-requests'), enabled: isAdmin && tab === 'deletions' });
 
   const patch = useMutation({
@@ -123,6 +158,7 @@ export default function AdminPage() {
               ['Published', o.published],
               ['New feedback', o.openFeedback],
               ['Testers to add', o.pendingTesters],
+              ...(o.foundingMembers !== undefined ? [['Founding members', o.foundingMembers] as const] : []),
             ].map(([l, v]) => (
               <Card key={l as string} className="p-4">
                 <p style={{ fontSize: 22, fontWeight: 800, color: C.ink }}>{v}</p>
@@ -143,7 +179,7 @@ export default function AdminPage() {
               className="rounded-xl px-4 py-2 transition-colors"
               style={{ fontSize: 13, fontWeight: 600, color: tab === t ? '#fff' : C.muted, background: tab === t ? C.ink : '#fff', border: `1px solid ${C.border2}` }}
             >
-              {t === 'feedback' ? 'Feedback' : t === 'testers' ? 'Beta testers' : `Deletion requests${o?.pendingDeletions ? ` (${o.pendingDeletions})` : ''}`}
+              {t === 'feedback' ? 'Feedback' : t === 'contacts' ? `Contacts${o?.newContacts ? ` (${o.newContacts})` : ''}` : t === 'testers' ? 'Beta testers' : `Deletion requests${o?.pendingDeletions ? ` (${o.pendingDeletions})` : ''}`}
             </button>
           ))}
         </div>
@@ -268,6 +304,62 @@ export default function AdminPage() {
               </table>
             )}
           </Card>
+        )}
+
+        {tab === 'contacts' && (
+          <div className="flex flex-col gap-4">
+            {contacts.data && (
+              <Card className="p-5">
+                <p style={{ fontSize: 14, fontWeight: 700, color: C.ink }}>
+                  Founding offer: {contacts.data.founding.enabled ? `${contacts.data.founding.claimed} of ${contacts.data.founding.slots} spots claimed · ${contacts.data.founding.months} months free` : 'off (FOUNDING_SLOTS=0)'}
+                </p>
+                {contacts.data.members.length > 0 && (
+                  <div className="mt-3 flex flex-wrap gap-2">
+                    {contacts.data.members.map((m) => (
+                      <span key={m.id} className="rounded-full px-2.5 py-1" style={{ fontSize: 11.5, color: C.body, background: C.page, border: `1px solid ${C.border2}` }} title={`${m.source} · ${format(new Date(m.createdAt), 'MMM d, yyyy')}${m.workspaceId ? ' · trial applied' : ' · not signed up yet'}`}>
+                        #{m.slot} {m.email} {m.workspaceId ? '✓' : '…'}
+                      </span>
+                    ))}
+                  </div>
+                )}
+                <p className="mt-2" style={{ fontSize: 12, color: C.faint }}>✓ = account created and trial applied · … = reserved, waiting for sign-up with that email</p>
+              </Card>
+            )}
+            <Card className="overflow-x-auto">
+              {!contacts.data ? (
+                <PageLoader />
+              ) : !contacts.data.requests.length ? (
+                <p className="p-6" style={{ fontSize: 13, color: C.faint }}>No contact requests yet.</p>
+              ) : (
+                contacts.data.requests.map((c) => (
+                  <div key={c.id} className="flex flex-col gap-2 p-5" style={{ borderBottom: `1px solid ${C.line}` }}>
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div>
+                        <p style={{ fontSize: 13.5, fontWeight: 600, color: C.ink }}>
+                          {c.name} · <a href={`mailto:${c.email}`} style={{ color: C.blue }}>{c.email}</a>
+                          {c.company ? ` · ${c.company}` : ''}
+                          {c.phone ? ` · ${c.phone}` : ''}
+                        </p>
+                        <p style={{ fontSize: 12, color: C.faint }}>
+                          {format(new Date(c.createdAt), 'MMM d, yyyy HH:mm')} · {INTEREST[c.interest] ?? c.interest}
+                          {c.foundingSlot ? ` · founding #${c.foundingSlot}` : ''}
+                          {c.feedbackOk ? ' · happy to give feedback' : ''}
+                        </p>
+                      </div>
+                      <select value={c.status} onChange={(e) => patch.mutate({ path: `/admin/contacts/${c.id}`, body: { status: e.target.value } })} style={select} aria-label="Contact status">
+                        <option>NEW</option>
+                        <option>CONTACTED</option>
+                        <option>OFFER_GRANTED</option>
+                        <option>CLOSED</option>
+                      </select>
+                    </div>
+                    {c.services.length > 0 && <p style={{ fontSize: 12, color: C.muted }}>Wants: {c.services.map((s) => SERVICE[s] ?? s).join(', ')}</p>}
+                    <p style={{ fontSize: 13, color: C.body, whiteSpace: 'pre-wrap' }}>{c.message}</p>
+                  </div>
+                ))
+              )}
+            </Card>
+          </div>
         )}
 
         {tab === 'deletions' && (

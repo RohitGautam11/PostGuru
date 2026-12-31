@@ -56,7 +56,7 @@ export class WorkspacesController {
   async current(@CurrentUser() user: AuthUser) {
     const ws = await this.prisma.workspace.findUniqueOrThrow({
       where: { id: user.workspaceId },
-      select: { id: true, name: true, plan: true, subscriptionStatus: true, currentPeriodEnd: true, createdAt: true },
+      select: { id: true, name: true, plan: true, subscriptionStatus: true, currentPeriodEnd: true, createdAt: true, trialEndsOverride: true, foundingMember: true },
     });
     const limits = limitsFor(ws);
     return { ...ws, limits, effectivePlan: limits.key, trial: limits.trial, beta: limits.beta, trialEndsAt: trialEndsAt(ws) };

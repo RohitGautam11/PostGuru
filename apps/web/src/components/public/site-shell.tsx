@@ -20,6 +20,9 @@ export function SiteShell({ config, children, signedIn }: { config: PublicConfig
             <Link href="/roadmap" className="hidden rounded-lg px-3 py-2 text-[13px] font-medium text-slate-600 hover:bg-slate-100 sm:inline-block">
               Roadmap
             </Link>
+            <Link href="/contact" className="rounded-lg px-3 py-2 text-[13px] font-medium text-slate-600 hover:bg-slate-100">
+              Contact
+            </Link>
             {signedIn ? (
               <Link href="/dashboard" className="rounded-xl bg-slate-900 px-4 py-2 text-[13px] font-semibold text-white hover:opacity-90">
                 Open app
@@ -70,6 +73,9 @@ export function SiteShell({ config, children, signedIn }: { config: PublicConfig
             </Link>
             <Link className="text-slate-600 hover:text-slate-900" href="/roadmap">
               Roadmap
+            </Link>
+            <Link className="text-slate-600 hover:text-slate-900" href="/contact">
+              Contact us
             </Link>
           </div>
         </div>

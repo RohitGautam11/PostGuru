@@ -78,7 +78,7 @@ function SignupForm() {
   const invite = params.get('invite') ?? undefined;
   const googleEnabled = useGoogleEnabled();
   const [name, setName] = useState('');
-  const [email, setEmail] = useState('');
+  const [email, setEmail] = useState(params.get('email') ?? '');
   const [company, setCompany] = useState('');
   const [password, setPassword] = useState('');
   const [confirm, setConfirm] = useState('');

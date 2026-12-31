@@ -10,6 +10,7 @@ import { EmailService } from '../email/email.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { ACCESS_COOKIE, REFRESH_COOKIE } from '../../common/guards';
 import { atLimit, limitsFor } from '../../common/plans';
+import { claimFoundingSlot } from '../../common/founding';
 import { PrismaService } from '../../prisma/prisma.service';
 import { LoginDto, RegisterDto } from './auth.dto';
 
@@ -73,7 +74,13 @@ export class AuthService {
     });
 
     if (invite) this.announceJoin(invite.workspaceId, user.id, user.name);
+    else await this.claimFounding(user.email, user.name, user.id, workspaceId);
     return this.issueSession(user.id, workspaceId, client);
+  }
+
+  /** Founding-member offer for a brand-new workspace. Never blocks sign-up if it fails. */
+  private async claimFounding(email: string, name: string, userId: string, workspaceId: string) {
+    await claimFoundingSlot(this.prisma, { email, name, source: 'SIGNUP', userId, workspaceId }).catch(() => undefined);
   }
 
   // ─── Google sign-in (OpenID Connect) ─────────────────────────────────────
@@ -128,6 +135,7 @@ export class AuthService {
         include: { memberships: true },
       });
       user = created;
+      await this.claimFounding(created.email, created.name, created.id, created.memberships[0].workspaceId);
     }
     const workspaceId = user.memberships[0]?.workspaceId;
     if (!workspaceId) throw new ForbiddenException('Your account is not a member of any workspace');

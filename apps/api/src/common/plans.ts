@@ -102,13 +102,16 @@ export type PaidPlan = (typeof PAID_PLANS)[number];
 interface WorkspaceLike {
   plan: Plan;
   createdAt: Date;
+  /** Founding members get a longer trial; null means the standard TRIAL_DAYS. */
+  trialEndsOverride: Date | null;
 }
 
 export function trialEndsAt(ws: WorkspaceLike): Date {
-  return new Date(ws.createdAt.getTime() + TRIAL_DAYS * 86400_000);
+  const standard = new Date(ws.createdAt.getTime() + TRIAL_DAYS * 86400_000);
+  return ws.trialEndsOverride && ws.trialEndsOverride > standard ? ws.trialEndsOverride : standard;
 }
 
-/** A workspace on the Free plan gets the Business tier for its first 14 days. */
+/** A workspace on the Free plan gets the Business tier for its first 14 days (or until its founding-member trial ends). */
 export function onTrial(ws: WorkspaceLike): boolean {
   return ws.plan === 'FREE' && trialEndsAt(ws).getTime() > Date.now();
 }
