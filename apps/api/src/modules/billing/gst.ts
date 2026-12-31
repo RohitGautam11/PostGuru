@@ -44,6 +44,26 @@ export async function createGstInvoice(
 ) {
   const existing = await prisma.invoice.findUnique({ where: { externalId: input.externalId } });
   if (existing) return existing;
+  // Number allocation and insert commit together (audit PG-12): a failed insert rolls the counter back, so
+  // numbering stays gap-free, and a concurrent delivery for the same payment returns the winner's invoice.
+  if ('$transaction' in prisma) {
+    try {
+      return await prisma.$transaction((tx) => insertGstInvoice(tx, input));
+    } catch (err) {
+      if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') {
+        const winner = await prisma.invoice.findUnique({ where: { externalId: input.externalId } });
+        if (winner) return winner;
+      }
+      throw err;
+    }
+  }
+  return insertGstInvoice(prisma, input);
+}
+
+async function insertGstInvoice(
+  prisma: Prisma.TransactionClient,
+  input: { workspaceId: string; provider: string; externalId: string; plan: Plan; totalPaise: number; periodStart?: Date | null; periodEnd?: Date | null },
+) {
   const ws = await prisma.workspace.findUniqueOrThrow({ where: { id: input.workspaceId } });
   const fy = financialYear();
   const counter = await prisma.invoiceCounter.upsert({

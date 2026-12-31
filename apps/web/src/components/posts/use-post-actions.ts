@@ -45,9 +45,11 @@ export function usePostActions() {
 
   const reschedule = useMutation({
     mutationFn: ({ id, scheduledAt }: { id: string; scheduledAt: string }) => api<Post>(`/posts/${id}/schedule`, { method: 'PATCH', body: { scheduledAt } }),
-    onSuccess: () => {
+    onSuccess: (post) => {
       refresh();
-      toast.success('Post rescheduled');
+      // Drafts only get a tentative date; they publish once explicitly scheduled (audit PG-20).
+      if (post?.status === 'DRAFT') toast.success('Draft moved. It stays a draft until you schedule or publish it.');
+      else toast.success('Post rescheduled');
     },
     onError,
   });

@@ -34,7 +34,9 @@ import { C, CARD_SHADOW, colorFor } from '@/lib/design';
 import { useAccounts, useCan, useMe } from '@/lib/hooks';
 import { PLATFORMS, PlatformGlyph } from '@/lib/platforms';
 import type { Post, PostMedia, Provider, SocialAccount } from '@/lib/types';
-import { ACCEPTED_MEDIA, uploadFile } from '@/lib/upload';
+import { ACCEPTED_MEDIA, uploadFile, validateMediaFile } from '@/lib/upload';
+
+const MAX_MEDIA = 10;
 import { charCount, initials } from '@/lib/utils';
 
 type Mode = 'now' | 'schedule' | 'draft';
@@ -103,8 +105,28 @@ function Composer() {
   const [time, setTime] = useState(initialDate ? format(start, 'HH:mm') : '10:00');
   const [preview, setPreview] = useState<Provider | null>(null);
   const [uploading, setUploading] = useState<number | null>(null);
+  const [dragOver, setDragOver] = useState(false);
   const [library, setLibrary] = useState(false);
-  const [emoji, setEmoji] = useState(false);
+  // Only one toolbar panel (media menu or emoji picker) is open at a time; both open upward.
+  const [panel, setPanel] = useState<'emoji' | 'media' | null>(null);
+  const emoji = panel === 'emoji';
+  const emojiRef = useRef<HTMLDivElement>(null);
+  const emojiBtnRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (!emoji) return;
+    const close = (e: MouseEvent) => {
+      const t = e.target as Node;
+      if (emojiRef.current?.contains(t) || emojiBtnRef.current?.contains(t)) return;
+      setPanel((p) => (p === 'emoji' ? null : p));
+    };
+    const esc = (e: KeyboardEvent) => e.key === 'Escape' && setPanel(null);
+    document.addEventListener('mousedown', close);
+    document.addEventListener('keydown', esc);
+    return () => {
+      document.removeEventListener('mousedown', close);
+      document.removeEventListener('keydown', esc);
+    };
+  }, [emoji]);
   const [done, setDone] = useState<Post | null>(null);
   const [lastMode, setLastMode] = useState<Mode>('schedule');
   const [tried, setTried] = useState(false);
@@ -228,9 +250,19 @@ function Composer() {
     return Object.keys(out).length ? out : undefined;
   }
 
-  async function handleFiles(files: FileList | null) {
-    if (!files?.length) return;
-    for (const file of Array.from(files)) {
+  async function handleFiles(files: FileList | File[] | null) {
+    if (!files?.length || locked || !canEdit) return;
+    const room = MAX_MEDIA - media.length;
+    let list = Array.from(files);
+    if (room <= 0) return void toast.error(`A post can have at most ${MAX_MEDIA} media files.`);
+    if (list.length > room) {
+      toast.error(`Only ${room} more file${room === 1 ? '' : 's'} can be added (max ${MAX_MEDIA}).`);
+      list = list.slice(0, room);
+    }
+    // Reject bad files before any upload starts, so one bad file does not leave a half-finished batch.
+    const checked = await Promise.all(list.map(async (file) => ({ file, error: await validateMediaFile(file) })));
+    for (const c of checked) if (c.error) toast.error(c.error);
+    for (const { file } of checked.filter((c) => !c.error)) {
       setUploading(0);
       try {
         const a = await uploadFile(file, setUploading);
@@ -413,7 +445,29 @@ function Composer() {
               )}
             </Card>
 
-            <Card className="overflow-hidden">
+            <Card
+              className={`overflow-hidden ${dragOver ? 'ring-2 ring-[#2563EB]' : ''}`}
+              onDragOver={(e: React.DragEvent) => {
+                if (!locked && canEdit && e.dataTransfer.types.includes('Files')) {
+                  e.preventDefault();
+                  setDragOver(true);
+                }
+              }}
+              onDragLeave={() => setDragOver(false)}
+              onDrop={(e: React.DragEvent) => {
+                if (!e.dataTransfer.files.length) return;
+                e.preventDefault();
+                setDragOver(false);
+                handleFiles(e.dataTransfer.files);
+              }}
+              onPaste={(e: React.ClipboardEvent) => {
+                const files = Array.from(e.clipboardData.files);
+                if (files.length) {
+                  e.preventDefault();
+                  handleFiles(files);
+                }
+              }}
+            >
               <div className="p-6">
                 {providers.includes('YOUTUBE') && (
                   <input
@@ -498,6 +552,9 @@ function Composer() {
                       <Dropdown
                         align="right"
                         width={200}
+                        up
+                        open={panel === 'media'}
+                        onOpenChange={(o) => setPanel((p) => (o ? 'media' : p === 'media' ? null : p))}
                         trigger={
                           <button title="Media" className="flex items-center justify-center rounded-lg transition-colors hover:bg-[#F8FAFC]" style={{ width: 32, height: 32 }}>
                             <ImageIcon size={14} color={media.length ? C.blue : C.faint} />
@@ -513,7 +570,7 @@ function Composer() {
                           </MenuItem>
                         </div>
                       </Dropdown>
-                      <button title="Emoji" onClick={() => setEmoji((v) => !v)} className="flex items-center justify-center rounded-lg transition-colors hover:bg-[#F8FAFC]" style={{ width: 32, height: 32 }}>
+                      <button ref={emojiBtnRef} title="Emoji" aria-expanded={emoji} onClick={() => setPanel((p) => (p === 'emoji' ? null : 'emoji'))} className="flex items-center justify-center rounded-lg transition-colors hover:bg-[#F8FAFC]" style={{ width: 32, height: 32 }}>
                         <Smile size={14} color={emoji ? C.blue : C.faint} />
                       </button>
                       <button title="Hashtag" onClick={() => insert('#')} className="flex items-center justify-center rounded-lg transition-colors hover:bg-[#F8FAFC]" style={{ width: 32, height: 32 }}>
@@ -526,9 +583,9 @@ function Composer() {
                         <LinkIcon size={14} color={showLink ? C.blue : C.faint} />
                       </button>
                       {emoji && (
-                        <div className="absolute bottom-10 right-0 z-30 grid grid-cols-8 gap-1 rounded-2xl bg-white p-2" style={{ width: 280, border: '1px solid #EEF2F6', boxShadow: '0 8px 28px rgba(15,23,42,0.10)' }}>
+                        <div ref={emojiRef} className="absolute bottom-full right-0 z-50 mb-1.5 grid grid-cols-8 gap-1 rounded-2xl bg-white p-2" style={{ width: 280, maxWidth: 'calc(100vw - 24px)', border: '1px solid #EEF2F6', boxShadow: '0 8px 28px rgba(15,23,42,0.10)' }}>
                           {EMOJIS.map((e) => (
-                            <button key={e} className="rounded-lg p-1 text-lg hover:bg-[#F8FAFC]" onClick={() => { insert(e); setEmoji(false); }}>
+                            <button key={e} className="rounded-lg p-1 text-lg hover:bg-[#F8FAFC]" onClick={() => { insert(e); setPanel(null); }}>
                               {e}
                             </button>
                           ))}
@@ -730,7 +787,7 @@ function Composer() {
       <MediaPicker
         open={library}
         onClose={() => setLibrary(false)}
-        max={10}
+        max={Math.max(0, MAX_MEDIA - media.length)}
         onSelect={(assets) => setMedia((m) => [...m, ...assets.filter((a) => !m.some((x) => x.id === a.id)).map((a) => ({ id: a.id, url: a.url, type: a.type, mimeType: a.mimeType, size: a.size }))].slice(0, 10))}
       />
     </div>

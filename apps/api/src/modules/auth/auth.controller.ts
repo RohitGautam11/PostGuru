@@ -6,7 +6,7 @@ import { pkcePair, randomToken, safeEqual } from '../../common/crypto';
 import { AuthUser, CurrentUser, Public } from '../../common/decorators';
 import { REFRESH_COOKIE } from '../../common/guards';
 import { ForgotPasswordDto, LoginDto, MfaDto, RegisterDto, ResetPasswordDto, SwitchWorkspaceDto } from './auth.dto';
-import { AuthService, isPendingMfa, MFA_COOKIE } from './auth.service';
+import { AuthService, isPendingMfa, MFA_COOKIE, REAUTH_COOKIE, REAUTH_TTL_SECONDS } from './auth.service';
 
 const client = (req: Request) => ({ userAgent: req.headers['user-agent'], ip: req.ip });
 const GOOGLE_STATE_COOKIE = 'sh_gs';
@@ -108,12 +108,13 @@ export class AuthController {
   @Public()
   @Throttle({ default: { limit: 20, ttl: 60_000 } })
   @Get('google')
-  google(@Query('next') next: string | undefined, @Res() res: Response) {
+  google(@Query('next') next: string | undefined, @Query('intent') intent: string | undefined, @Res() res: Response) {
     if (!this.auth.googleEnabled()) return res.redirect(`${env().WEB_URL}/login?error=${encodeURIComponent('Google sign-in is not configured')}`);
     const state = randomToken(24);
     const { verifier, challenge } = pkcePair();
-    const safeNext = next && next.startsWith('/') && !next.startsWith('//') ? next : '/dashboard';
-    res.cookie(GOOGLE_STATE_COOKIE, `${state}|${verifier}|${safeNext}`, {
+    const safeNext = next && next.startsWith('/') && !next.startsWith('//') && !next.includes('|') ? next : '/dashboard';
+    const mode = intent === 'reauth' ? 'reauth' : 'login';
+    res.cookie(GOOGLE_STATE_COOKIE, `${state}|${verifier}|${safeNext}|${mode}`, {
       httpOnly: true,
       secure: isProd(),
       sameSite: 'lax',
@@ -133,8 +134,21 @@ export class AuthController {
     @Res() res: Response,
   ) {
     const fail = (msg: string) => res.redirect(`${env().WEB_URL}/login?error=${encodeURIComponent(msg)}`);
-    const [expected, verifier, next] = String(req.cookies?.[GOOGLE_STATE_COOKIE] ?? '').split('|');
+    const [expected, verifier, next, mode] = String(req.cookies?.[GOOGLE_STATE_COOKIE] ?? '').split('|');
     res.clearCookie(GOOGLE_STATE_COOKIE, { path: '/api/auth/google' });
+    if (mode === 'reauth') {
+      // Re-authentication for a sensitive action (account deletion without a password).
+      const back = (params: Record<string, string>) => res.redirect(`${env().WEB_URL}/settings?${new URLSearchParams({ tab: 'profile', ...params })}`);
+      if (error) return back({ reauthError: 'Google confirmation was cancelled' });
+      if (!code || !state || !expected || !safeEqual(state, expected)) return back({ reauthError: 'The confirmation expired. Please try again.' });
+      try {
+        const proof = await this.auth.googleReauth(code, verifier, req.cookies?.[REFRESH_COOKIE]);
+        res.cookie(REAUTH_COOKIE, proof, { httpOnly: true, secure: isProd(), sameSite: 'strict', path: '/api/users/me', maxAge: REAUTH_TTL_SECONDS * 1000 });
+        return back({ reauth: '1' });
+      } catch (err) {
+        return back({ reauthError: (err as Error).message });
+      }
+    }
     if (error) return fail('Google sign-in was cancelled');
     if (!code || !state || !expected || !safeEqual(state, expected)) return fail('Sign-in request expired. Please try again.');
     try {

@@ -1,4 +1,5 @@
 import {
+  BadGatewayException,
   BadRequestException,
   Body,
   Controller,
@@ -11,15 +12,15 @@ import {
   Patch,
   Post,
   Query,
+  UnprocessableEntityException,
 } from '@nestjs/common';
 import { Comment, Conversation, Provider, SocialAccount } from '@prisma/client';
 import { Throttle } from '@nestjs/throttler';
-import { IsBoolean, IsIn, IsOptional, IsString, MaxLength, MinLength, ValidateIf } from 'class-validator';
+import { IsBoolean, IsIn, IsOptional, IsString, Matches, MaxLength, MinLength, ValidateIf } from 'class-validator';
 import { AuthUser, CurrentUser, MinRole, ROLE_RANK } from '../../common/decorators';
 import { PrismaService } from '../../prisma/prisma.service';
-import { limitsFor } from '../../common/plans';
-import { AccountsService } from '../social/accounts.service';
 import { classifySentiment } from '../social/sentiment';
+import { InboxDeliveryService } from './inbox-delivery.service';
 
 type ThreadType = 'dm' | 'page_message' | 'comment' | 'mention' | 'reply';
 type ThreadStatus = 'open' | 'assigned' | 'resolved';
@@ -28,6 +29,8 @@ class ReplyDto {
   @IsString() @MinLength(1) @MaxLength(2000) text: string;
   /** Comment threads: the specific comment being replied to (defaults to the thread root). */
   @IsOptional() @IsString() replyToId?: string;
+  /** Client-generated key; resubmitting the same key never sends the reply twice. */
+  @IsOptional() @IsString() @Matches(/^[A-Za-z0-9_-]{8,64}$/) requestKey?: string;
 }
 
 class NoteDto {
@@ -67,7 +70,7 @@ const statusOf = (r: { resolvedAt: Date | null; assigneeId: string | null }): Th
 export class ThreadsController {
   constructor(
     private readonly prisma: PrismaService,
-    private readonly accounts: AccountsService,
+    private readonly delivery: InboxDeliveryService,
   ) {}
 
   @Get()
@@ -77,21 +80,60 @@ export class ThreadsController {
     @Query('provider') provider?: string,
     @Query('search') search?: string,
     @Query('status') status?: string,
+    @Query('before') before?: string,
   ) {
     const wid = user.workspaceId;
-    const providerFilter = provider && provider !== 'all' ? (provider.toUpperCase() as Provider) : undefined;
+    const providers = (provider ?? '')
+      .split(',')
+      .map((p) => p.trim().toUpperCase())
+      .filter((p): p is Provider => (Object.values(Provider) as string[]).includes(p));
+    const providerWhere = providers.length ? { socialAccount: { provider: { in: providers } } } : {};
+    // Search and paging run in the database (audit PG-19), so matches and older threads are never cut off
+    // by the fixed prefetch window: pass the returned nextCursor as `before` to load older threads.
+    const q = search?.trim().slice(0, 200);
+    const cursor = before && !Number.isNaN(Date.parse(before)) ? new Date(before) : undefined;
+    const CONV_TAKE = 200;
+    const COMMENT_TAKE = 600;
 
     const [conversations, comments, members, muted] = await Promise.all([
       this.prisma.conversation.findMany({
-        where: { workspaceId: wid, ...(providerFilter ? { socialAccount: { provider: providerFilter } } : {}) },
+        where: {
+          workspaceId: wid,
+          ...providerWhere,
+          ...(cursor ? { lastMessageAt: { lt: cursor } } : {}),
+          ...(q
+            ? {
+                OR: [
+                  { participantName: { contains: q, mode: 'insensitive' } },
+                  { participantHandle: { contains: q, mode: 'insensitive' } },
+                  { lastMessagePreview: { contains: q, mode: 'insensitive' } },
+                  { messages: { some: { text: { contains: q, mode: 'insensitive' } } } },
+                ],
+              }
+            : {}),
+        },
         orderBy: { lastMessageAt: 'desc' },
-        take: 200,
+        take: CONV_TAKE,
         include: { socialAccount: { select: ACCOUNT_SELECT } },
       }),
       this.prisma.comment.findMany({
-        where: { workspaceId: wid, ...(providerFilter ? { socialAccount: { provider: providerFilter } } : {}) },
+        where: {
+          workspaceId: wid,
+          ...providerWhere,
+          ...(cursor ? { postedAt: { lt: cursor } } : {}),
+          ...(q
+            ? {
+                OR: [
+                  { authorName: { contains: q, mode: 'insensitive' } },
+                  { authorHandle: { contains: q, mode: 'insensitive' } },
+                  { text: { contains: q, mode: 'insensitive' } },
+                  { postPreview: { contains: q, mode: 'insensitive' } },
+                ],
+              }
+            : {}),
+        },
         orderBy: { postedAt: 'desc' },
-        take: 600,
+        take: COMMENT_TAKE,
         include: { socialAccount: { select: ACCOUNT_SELECT } },
       }),
       this.memberMap(wid),
@@ -118,12 +160,13 @@ export class ThreadsController {
     if (filter === 'comments') threads = threads.filter((t) => t.type === 'comment');
     if (filter === 'dms') threads = threads.filter((t) => t.type === 'dm' || t.type === 'page_message');
     if (filter === 'mentions') threads = threads.filter((t) => t.type === 'mention' || t.type === 'reply');
-    if (search?.trim()) {
-      const q = search.trim().toLowerCase();
-      threads = threads.filter((t) => t.author.name.toLowerCase().includes(q) || (t.preview ?? '').toLowerCase().includes(q));
-    }
     threads.sort((a, b) => b.lastActivityAt.getTime() - a.lastActivityAt.getTime());
-    return { items: threads.slice(0, 150), counts };
+    const PAGE = 150;
+    const truncated = threads.length > PAGE || conversations.length === CONV_TAKE || comments.length === COMMENT_TAKE;
+    const items = threads.slice(0, PAGE);
+    // Older threads exist beyond this page: the client asks again with before = the oldest activity shown.
+    const nextCursor = truncated && items.length ? items[items.length - 1].lastActivityAt.toISOString() : null;
+    return { items, counts, nextCursor };
   }
 
   @Get(':id')
@@ -301,77 +344,27 @@ export class ThreadsController {
     return { others };
   }
 
+  /**
+   * Replies to a comment thread or direct message through the platform's API. The outcome is recorded in
+   * the delivery log; unsupported actions and platform errors are returned as errors, never as success.
+   */
   @MinRole('EDITOR')
   @Throttle({ default: { limit: 30, ttl: 60_000 } })
   @Post(':id/reply')
   async reply(@CurrentUser() user: AuthUser, @Param('id') id: string, @Body() dto: ReplyDto) {
-    const [kind, recordId] = this.parseId(id);
-    const ws = await this.prisma.workspace.findUniqueOrThrow({ where: { id: user.workspaceId } });
-    const inbox = limitsFor(ws);
-    if (inbox.inbox === 'view') {
-      throw new ForbiddenException(`The ${inbox.name} plan includes a read-only inbox. Upgrade to Creator to reply to comments.`);
-    }
-    if (kind === 'dm' && inbox.inbox !== 'full') {
-      throw new ForbiddenException(`Replying to direct messages needs the Business plan. Your ${inbox.name} plan covers comments and replies.`);
-    }
+    const result = await this.delivery.send(user, id, dto.text, { replyToId: dto.replyToId, requestKey: dto.requestKey });
+    if (result.status === 'SENT' || (result.duplicate && result.status === 'PENDING')) return { ok: true, ...result };
+    if (result.status === 'UNSUPPORTED') throw new UnprocessableEntityException({ message: result.error, result });
+    if (/plan/i.test(result.error ?? '')) throw new ForbiddenException(result.error);
+    if (/not found|not part of this conversation|Invalid thread/i.test(result.error ?? '')) throw new NotFoundException(result.error);
+    throw new BadGatewayException({ message: result.error ?? 'Sending failed', result });
+  }
 
-    if (kind === 'dm') {
-      const conv = await this.prisma.conversation.findFirst({
-        where: { id: recordId, workspaceId: user.workspaceId },
-        include: { socialAccount: true },
-      });
-      if (!conv) throw new NotFoundException('Conversation not found');
-      const result = await this.accounts.withProvider(conv.socialAccount, async (ctx, provider) => {
-        if (!provider.sendMessage) throw new BadRequestException(`${provider.displayName} does not support direct messages`);
-        return provider.sendMessage(ctx, { externalId: conv.externalId, participantExternalId: conv.participantExternalId }, dto.text);
-      });
-      const now = new Date();
-      await this.prisma.$transaction([
-        this.prisma.message.create({
-          data: { conversationId: conv.id, externalId: result.externalId, direction: 'OUTBOUND', text: dto.text, senderName: user.name, sentAt: now },
-        }),
-        this.prisma.conversation.update({
-          where: { id: conv.id },
-          data: { lastMessageAt: now, lastMessagePreview: dto.text.slice(0, 200), unreadCount: 0 },
-        }),
-      ]);
-      return { ok: true };
-    }
-
-    const target = await this.prisma.comment.findFirst({
-      where: { id: dto.replyToId ?? recordId, workspaceId: user.workspaceId },
-      include: { socialAccount: true },
-    });
-    if (!target) throw new NotFoundException('Comment not found');
-    const result = await this.accounts.withProvider(target.socialAccount, async (ctx, provider) => {
-      if (!provider.replyToComment) throw new BadRequestException(`${provider.displayName} does not support replies`);
-      return provider.replyToComment(ctx, { externalId: target.externalId, externalPostId: target.externalPostId }, dto.text);
-    });
-    await this.prisma.$transaction([
-      this.prisma.comment.upsert({
-        where: { socialAccountId_externalId: { socialAccountId: target.socialAccountId, externalId: result.externalId } },
-        create: {
-          workspaceId: user.workspaceId,
-          socialAccountId: target.socialAccountId,
-          externalId: result.externalId,
-          externalPostId: target.externalPostId,
-          parentExternalId: target.externalId,
-          postPermalink: target.postPermalink,
-          postPreview: target.postPreview,
-          authorName: target.socialAccount.name,
-          authorHandle: target.socialAccount.username,
-          authorAvatar: target.socialAccount.avatarUrl,
-          text: dto.text,
-          isOwn: true,
-          status: 'REPLIED',
-          sentiment: classifySentiment(dto.text),
-          postedAt: new Date(),
-        },
-        update: {},
-      }),
-      this.prisma.comment.update({ where: { id: target.id }, data: { status: 'REPLIED' } }),
-    ]);
-    return { ok: true };
+  /** Delivery log for this thread: every reply attempt with its platform status and error. */
+  @Get(':id/deliveries')
+  async deliveries(@CurrentUser() user: AuthUser, @Param('id') id: string) {
+    await this.assertThread(user, id);
+    return this.delivery.history(user.workspaceId, id);
   }
 
   @MinRole('EDITOR')

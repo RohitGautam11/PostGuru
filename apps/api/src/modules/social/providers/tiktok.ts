@@ -10,6 +10,7 @@ import {
   ProviderCapabilities,
   PublishInput,
   PublishResult,
+  PublishStatus,
   SocialProvider,
 } from '../provider.types';
 
@@ -158,8 +159,27 @@ export class TikTokProvider implements SocialProvider {
       if (s.status === 'FAILED') throw new ProviderError(`TikTok rejected the video: ${s.fail_reason ?? 'unknown reason'}`);
       await sleep(4000);
     }
-    // Still processing: it was accepted; TikTok will finish it in the background (common for private posts).
-    return { externalId: init.publish_id, permalink: null };
+    // Still processing (audit PG-22): accepted is not published. The publisher keeps the target in PROCESSING
+    // and polls checkPublishStatus until TikTok reports the video live or failed.
+    return { externalId: init.publish_id, permalink: null, processing: true };
+  }
+
+  async checkPublishStatus(ctx: AccountContext, publishId: string): Promise<PublishStatus> {
+    const s = await tt<{ status: string; fail_reason?: string; publicaly_available_post_id?: (string | number)[] }>(
+      `${API}/post/publish/status/fetch/`,
+      ctx.accessToken,
+      { publish_id: publishId },
+    );
+    if (s.status === 'PUBLISH_COMPLETE') {
+      const id = s.publicaly_available_post_id?.[0];
+      return {
+        status: 'published',
+        externalId: id ? String(id) : publishId,
+        permalink: id && ctx.username ? `https://www.tiktok.com/@${ctx.username}/video/${id}` : null,
+      };
+    }
+    if (s.status === 'FAILED') return { status: 'failed', error: `TikTok rejected the video: ${s.fail_reason ?? 'unknown reason'}` };
+    return { status: 'processing' };
   }
 
   async fetchAccountMetrics(ctx: AccountContext): Promise<AccountMetrics> {

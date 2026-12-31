@@ -31,16 +31,29 @@ export function Dropdown({
   align = 'left',
   width,
   up,
+  open: openProp,
+  onOpenChange,
 }: {
   trigger: React.ReactNode;
   children: React.ReactNode;
   align?: 'left' | 'right';
   width?: number | string;
   up?: boolean;
+  /** Controlled open state; pair with onOpenChange. Uncontrolled when omitted. */
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
 }) {
-  const [open, setOpen] = useState(false);
+  const [openState, setOpenState] = useState(false);
+  const open = openProp ?? openState;
+  const openRef = useRef(open);
+  openRef.current = open;
+  const setOpen = (next: boolean | ((v: boolean) => boolean)) => {
+    const value = typeof next === 'function' ? next(openRef.current) : next;
+    if (openProp === undefined) setOpenState(value);
+    onOpenChange?.(value);
+  };
   const ref = useRef<HTMLDivElement>(null);
-  useOutside(ref, () => setOpen(false));
+  useOutside(ref, () => openRef.current && setOpen(false));
   return (
     <div className="relative" ref={ref}>
       <div onClick={() => setOpen((v) => !v)}>{trigger}</div>
@@ -50,6 +63,7 @@ export function Dropdown({
           style={{
             [align === 'right' ? 'right' : 'left']: 0,
             width: width ?? 'auto',
+            maxWidth: 'calc(100vw - 24px)',
             minWidth: 180,
             background: '#fff',
             border: '1px solid #EEF2F6',

@@ -10,11 +10,15 @@ import { EmailService } from '../email/email.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { ACCESS_COOKIE, REFRESH_COOKIE } from '../../common/guards';
 import { atLimit, limitsFor } from '../../common/plans';
+import { claimFoundingSlot } from '../../common/founding';
 import { PrismaService } from '../../prisma/prisma.service';
 import { LoginDto, RegisterDto } from './auth.dto';
 
 const ACCESS_TTL_SECONDS = 15 * 60;
 const MFA_TTL_SECONDS = 5 * 60;
+/** Proof of a fresh Google re-authentication, required to delete a passwordless account. */
+export const REAUTH_TTL_SECONDS = 10 * 60;
+export const REAUTH_COOKIE = 'sh_reauth';
 const RESET_TTL_MS = 60 * 60 * 1000;
 export const MFA_COOKIE = 'sh_mfa';
 export const INVITE_LINK_PREFIX = 'wl_';
@@ -70,7 +74,13 @@ export class AuthService {
     });
 
     if (invite) this.announceJoin(invite.workspaceId, user.id, user.name);
+    else await this.claimFounding(user.email, user.name, user.id, workspaceId);
     return this.issueSession(user.id, workspaceId, client);
+  }
+
+  /** Founding-member offer for a brand-new workspace. Never blocks sign-up if it fails. */
+  private async claimFounding(email: string, name: string, userId: string, workspaceId: string) {
+    await claimFoundingSlot(this.prisma, { email, name, source: 'SIGNUP', userId, workspaceId }).catch(() => undefined);
   }
 
   // ─── Google sign-in (OpenID Connect) ─────────────────────────────────────
@@ -96,6 +106,70 @@ export class AuthService {
   }
 
   async loginWithGoogle(code: string, codeVerifier: string, client: ClientInfo) {
+    const info = await this.googleIdentity(code, codeVerifier);
+    const email = info.email;
+
+    let user = await this.prisma.user.findFirst({
+      where: { OR: [{ googleId: info.sub }, { email }] },
+      include: { memberships: { orderBy: { createdAt: 'asc' } } },
+    });
+    if (user && !user.googleId) {
+      // Google has verified ownership of this email, so it is safe to link the identities.
+      await this.prisma.user.update({ where: { id: user.id }, data: { googleId: info.sub, avatarUrl: user.avatarUrl ?? info.picture } });
+    }
+    if (!user) {
+      const name = info.name?.trim() || email.split('@')[0];
+      const created = await this.prisma.user.create({
+        data: {
+          email,
+          name,
+          googleId: info.sub,
+          avatarUrl: info.picture,
+          // Unusable password: the account signs in with Google until a password is set.
+          passwordHash: await bcrypt.hash(randomToken(32), 12),
+          hasPassword: false,
+          memberships: {
+            create: { role: 'OWNER', workspace: { create: { name: `${name.split(' ')[0]}'s Workspace` } } },
+          },
+        },
+        include: { memberships: true },
+      });
+      user = created;
+      await this.claimFounding(created.email, created.name, created.id, created.memberships[0].workspaceId);
+    }
+    const workspaceId = user.memberships[0]?.workspaceId;
+    if (!workspaceId) throw new ForbiddenException('Your account is not a member of any workspace');
+    return this.completeLogin(user.id, workspaceId, client);
+  }
+
+  /**
+   * Re-authentication for accounts without a password (audit PG-24): Google must confirm the same identity
+   * that is linked to the signed-in user. Returns a 10-minute proof token for sensitive actions.
+   */
+  async googleReauth(code: string, codeVerifier: string, refreshToken: string | undefined) {
+    const [id, secret] = (refreshToken ?? '').split('.');
+    const stored = id && secret ? await this.prisma.refreshToken.findUnique({ where: { id } }) : null;
+    if (!stored || stored.tokenHash !== sha256(secret) || stored.revokedAt || stored.expiresAt < new Date()) {
+      throw new UnauthorizedException('Please sign in again, then confirm with Google.');
+    }
+    const info = await this.googleIdentity(code, codeVerifier);
+    const user = await this.prisma.user.findUniqueOrThrow({ where: { id: stored.userId }, select: { id: true, googleId: true } });
+    if (!user.googleId || user.googleId !== info.sub) throw new UnauthorizedException('That Google account is not the one linked to your profile.');
+    return this.jwt.signAsync({ sub: user.id, typ: 'reauth' }, { secret: env().JWT_REFRESH_SECRET, expiresIn: REAUTH_TTL_SECONDS });
+  }
+
+  /** Validates a re-authentication proof for this user. */
+  async verifyReauth(token: string | undefined, userId: string) {
+    if (!token) return false;
+    try {
+      const p = await this.jwt.verifyAsync<{ sub: string; typ: string }>(token, { secret: env().JWT_REFRESH_SECRET });
+      return p.typ === 'reauth' && p.sub === userId;
+    } catch {
+      return false;
+    }
+  }
+
+  private async googleIdentity(code: string, codeVerifier: string) {
     const tokenRes = await fetch('https://oauth2.googleapis.com/token', {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
@@ -116,37 +190,7 @@ export class AuthService {
     if (!infoRes.ok) throw new UnauthorizedException('Could not read your Google profile');
     const info = (await infoRes.json()) as { sub: string; email?: string; email_verified?: boolean; name?: string; picture?: string };
     if (!info.email || !info.email_verified) throw new UnauthorizedException('Your Google email address is not verified');
-    const email = info.email.toLowerCase();
-
-    let user = await this.prisma.user.findFirst({
-      where: { OR: [{ googleId: info.sub }, { email }] },
-      include: { memberships: { orderBy: { createdAt: 'asc' } } },
-    });
-    if (user && !user.googleId) {
-      // Google has verified ownership of this email, so it is safe to link the identities.
-      await this.prisma.user.update({ where: { id: user.id }, data: { googleId: info.sub, avatarUrl: user.avatarUrl ?? info.picture } });
-    }
-    if (!user) {
-      const name = info.name?.trim() || email.split('@')[0];
-      const created = await this.prisma.user.create({
-        data: {
-          email,
-          name,
-          googleId: info.sub,
-          avatarUrl: info.picture,
-          // Unusable password: the account signs in with Google until a password is set.
-          passwordHash: await bcrypt.hash(randomToken(32), 12),
-          memberships: {
-            create: { role: 'OWNER', workspace: { create: { name: `${name.split(' ')[0]}'s Workspace` } } },
-          },
-        },
-        include: { memberships: true },
-      });
-      user = created;
-    }
-    const workspaceId = user.memberships[0]?.workspaceId;
-    if (!workspaceId) throw new ForbiddenException('Your account is not a member of any workspace');
-    return this.completeLogin(user.id, workspaceId, client);
+    return { ...info, email: info.email.toLowerCase() };
   }
 
   async login(dto: LoginDto, client: ClientInfo) {
@@ -201,14 +245,13 @@ export class AuthService {
     if (!user.twoFactorSecret) return false;
     if (verifyTotp(decrypt(user.twoFactorSecret), code)) return true;
     const hash = sha256(normalizeRecoveryCode(code));
-    if (user.twoFactorEnabledAt && user.twoFactorRecovery.includes(hash)) {
-      await this.prisma.user.update({
-        where: { id: userId },
-        data: { twoFactorRecovery: user.twoFactorRecovery.filter((h) => h !== hash) },
-      });
-      return true;
-    }
-    return false;
+    if (!user.twoFactorEnabledAt) return false;
+    // Atomic single-use consumption: only the request whose UPDATE actually removes the hash succeeds,
+    // so two concurrent sign-ins can never redeem the same recovery code (audit PG-06).
+    const consumed = await this.prisma.$executeRaw`
+      UPDATE "User" SET "twoFactorRecovery" = array_remove("twoFactorRecovery", ${hash})
+      WHERE id = ${userId} AND ${hash} = ANY("twoFactorRecovery")`;
+    return consumed === 1;
   }
 
   // ─── Password reset ──────────────────────────────────────────────────────
@@ -238,20 +281,23 @@ export class AuthService {
   }
 
   async resetPassword(token: string, password: string) {
+    const invalid = () => new BadRequestException('This reset link is invalid or has expired. Request a new one.');
     const record = await this.prisma.passwordResetToken.findUnique({ where: { tokenHash: sha256(token) } });
-    if (!record || record.usedAt || record.expiresAt < new Date()) {
-      throw new BadRequestException('This reset link is invalid or has expired. Request a new one.');
-    }
+    if (!record || record.usedAt || record.expiresAt < new Date()) throw invalid();
+    const passwordHash = await bcrypt.hash(password, 12);
     const now = new Date();
-    await this.prisma.$transaction([
-      this.prisma.user.update({
-        where: { id: record.userId },
-        data: { passwordHash: await bcrypt.hash(password, 12), passwordChangedAt: now },
-      }),
-      this.prisma.passwordResetToken.updateMany({ where: { userId: record.userId, usedAt: null }, data: { usedAt: now } }),
-      // Anyone holding an old session is signed out.
-      this.prisma.refreshToken.updateMany({ where: { userId: record.userId, revokedAt: null }, data: { revokedAt: now } }),
-    ]);
+    await this.prisma.$transaction(async (tx) => {
+      // Claim this specific token conditionally (audit PG-05): a concurrent reset with the same link gets count 0.
+      const claim = await tx.passwordResetToken.updateMany({
+        where: { id: record.id, usedAt: null, expiresAt: { gt: now } },
+        data: { usedAt: now },
+      });
+      if (claim.count !== 1) throw invalid();
+      await tx.user.update({ where: { id: record.userId }, data: { passwordHash, passwordChangedAt: now, hasPassword: true } });
+      // Other outstanding links stop working, and anyone holding an old session is signed out.
+      await tx.passwordResetToken.updateMany({ where: { userId: record.userId, usedAt: null }, data: { usedAt: now } });
+      await tx.refreshToken.updateMany({ where: { userId: record.userId, revokedAt: null }, data: { revokedAt: now } });
+    });
     return { ok: true };
   }
 
@@ -291,7 +337,13 @@ export class AuthService {
     const workspaceId = membership?.workspaceId ?? fallback?.workspaceId;
     if (!workspaceId) throw new UnauthorizedException('No workspace access');
 
-    await this.prisma.refreshToken.update({ where: { id }, data: { revokedAt: new Date() } });
+    // Atomic rotation (audit PG-03): exactly one request may revoke this token. A concurrent request that
+    // loses the race is rejected, so one refresh token can never mint two sessions.
+    const claim = await this.prisma.refreshToken.updateMany({
+      where: { id, revokedAt: null, expiresAt: { gt: new Date() } },
+      data: { revokedAt: new Date() },
+    });
+    if (claim.count !== 1) throw new UnauthorizedException('Session expired. Please sign in again.');
     return this.issueSession(stored.userId, workspaceId, client);
   }
 
@@ -320,6 +372,8 @@ export class AuthService {
         jobTitle: true,
         notificationPrefs: true,
         passwordChangedAt: true,
+        hasPassword: true,
+        googleId: true,
         twoFactorEnabledAt: true,
         createdAt: true,
         memberships: { select: { role: true, workspace: { select: { id: true, name: true, plan: true } } } },
@@ -327,7 +381,7 @@ export class AuthService {
     });
     const current = user.memberships.find((m) => m.workspace.id === workspaceId);
     return {
-      user: { ...user, memberships: undefined },
+      user: { ...user, memberships: undefined, googleId: undefined, googleLinked: Boolean(user.googleId) },
       workspace: current?.workspace,
       role: current?.role,
       workspaces: user.memberships.map((m) => ({ ...m.workspace, role: m.role })),

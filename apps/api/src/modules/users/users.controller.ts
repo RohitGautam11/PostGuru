@@ -1,22 +1,26 @@
-import { BadRequestException, Body, Controller, Get, HttpCode, Patch, Post, Res, UnauthorizedException } from '@nestjs/common';
+import { BadRequestException, Body, Controller, Get, HttpCode, Patch, Post, Req, Res, UnauthorizedException } from '@nestjs/common';
 import { Throttle } from '@nestjs/throttler';
 import * as bcrypt from 'bcryptjs';
 import { IsBoolean, IsObject, IsOptional, IsString, IsUrl, Matches, MaxLength, MinLength } from 'class-validator';
-import type { Response } from 'express';
+import type { Request, Response } from 'express';
 import { AuthUser, CurrentUser } from '../../common/decorators';
 import { PrismaService } from '../../prisma/prisma.service';
 import * as QRCode from 'qrcode';
 import { env } from '../../config/env';
 import { decrypt, encrypt, sha256 } from '../../common/crypto';
 import { generateRecoveryCodes, generateTotpSecret, normalizeRecoveryCode, totpUri, verifyTotp } from '../../common/totp';
-import { AuthService } from '../auth/auth.service';
+import { AuthService, REAUTH_COOKIE } from '../auth/auth.service';
 import { EmailService } from '../email/email.service';
 import { PREF_KEYS, resolvePrefs } from '../notifications/notifications.service';
 
 class UpdateProfileDto {
   @IsOptional() @IsString() @MinLength(2) @MaxLength(80) name?: string;
   @IsOptional() @IsString() @MaxLength(64) timezone?: string;
-  @IsOptional() @IsUrl({ require_tld: false }) @MaxLength(500) avatarUrl?: string;
+  /** A full http(s) URL, or the root-relative path of a file uploaded to this workspace's media library. */
+  @IsOptional()
+  @Matches(/^(https?:\/\/[^\s<>"]+|\/api\/(uploads|media\/file)\/[A-Za-z0-9_\-./]+)$/, { message: 'avatarUrl must be a URL' })
+  @MaxLength(500)
+  avatarUrl?: string;
   @IsOptional() @IsString() @MaxLength(80) jobTitle?: string;
 }
 
@@ -38,7 +42,8 @@ class TwoFactorCodeDto {
 }
 
 class DeleteAccountDto {
-  @IsString() password: string;
+  /** Required for accounts with a password. Google-only accounts confirm with a fresh Google re-authentication instead. */
+  @IsOptional() @IsString() password?: string;
   @IsOptional() @IsBoolean() confirm?: boolean;
 }
 
@@ -172,7 +177,7 @@ export class UsersController {
     }
     await this.prisma.user.update({
       where: { id: user.id },
-      data: { passwordHash: await bcrypt.hash(dto.newPassword, 12), passwordChangedAt: new Date() },
+      data: { passwordHash: await bcrypt.hash(dto.newPassword, 12), passwordChangedAt: new Date(), hasPassword: true },
     });
     return { ok: true };
   }
@@ -189,9 +194,14 @@ export class UsersController {
   @Throttle({ default: { limit: 3, ttl: 60_000 } })
   @HttpCode(200)
   @Post('me/delete')
-  async deleteAccount(@CurrentUser() user: AuthUser, @Body() dto: DeleteAccountDto, @Res({ passthrough: true }) res: Response) {
+  async deleteAccount(@CurrentUser() user: AuthUser, @Body() dto: DeleteAccountDto, @Req() req: Request, @Res({ passthrough: true }) res: Response) {
     const record = await this.prisma.user.findUniqueOrThrow({ where: { id: user.id } });
-    if (!(await bcrypt.compare(dto.password, record.passwordHash))) throw new UnauthorizedException('Password is incorrect');
+    if (record.hasPassword) {
+      if (!dto.password || !(await bcrypt.compare(dto.password, record.passwordHash))) throw new UnauthorizedException('Password is incorrect');
+    } else if (!(await this.auth.verifyReauth(req.cookies?.[REAUTH_COOKIE], user.id))) {
+      // Passwordless (Google) account: require a Google re-authentication from the last 10 minutes (audit PG-24).
+      throw new UnauthorizedException('Confirm with Google first. For your security this is required within 10 minutes of deleting.');
+    }
 
     // Workspaces this user solely owns are deleted with them; shared workspaces keep running.
     const owned = await this.prisma.membership.findMany({ where: { userId: user.id, role: 'OWNER' } });

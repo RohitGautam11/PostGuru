@@ -8,7 +8,7 @@ const bool = z
 const schema = z.object({
   NODE_ENV: z.enum(['development', 'production', 'test']).default('development'),
   PORT: z.coerce.number().default(4000),
-  WEB_URL: z.string().url().default('http://localhost:3000'),
+  WEB_URL: z.string().url().default('http://localhost:3002'),
   DATABASE_URL: z.string().min(1),
   JWT_ACCESS_SECRET: z.string().min(32, 'JWT_ACCESS_SECRET must be at least 32 characters'),
   JWT_REFRESH_SECRET: z.string().min(32, 'JWT_REFRESH_SECRET must be at least 32 characters'),
@@ -16,8 +16,14 @@ const schema = z.object({
   CRON_SECRET: z.string().min(8).optional(),
   ENABLE_INTERNAL_SCHEDULER: bool,
 
-  /** local = disk (dev only); s3 = S3/R2/Supabase Storage; blob = Vercel Blob (BLOB_READ_WRITE_TOKEN). */
-  STORAGE_DRIVER: z.enum(['local', 's3', 'blob']).default('local'),
+  /**
+   * local = disk (development / single server); s3 = S3/R2/Supabase Storage; blob = Vercel Blob (BLOB_READ_WRITE_TOKEN);
+   * db = PostgreSQL (persistent everywhere, no extra service; images and short videos).
+   * Unset = automatic: blob if BLOB_READ_WRITE_TOKEN, s3 if S3_BUCKET, db on serverless/production, local otherwise.
+   */
+  STORAGE_DRIVER: z.enum(['local', 's3', 'blob', 'db']).optional(),
+  /** Per-file cap for the database driver (uploads pass through the API; Vercel caps request bodies at 4.5 MB). */
+  DB_MAX_UPLOAD_MB: z.coerce.number().positive().default(4),
   BLOB_READ_WRITE_TOKEN: z.string().optional(),
   S3_BUCKET: z.string().optional(),
   S3_REGION: z.string().default('auto'),
@@ -45,6 +51,9 @@ const schema = z.object({
   BETA_ALL_ACCESS: bool,
   /** Comma-separated emails that can open the admin console (feedback, beta testers, deletion requests). */
   ADMIN_EMAILS: z.string().default(''),
+  /** Founding-member offer: the first N people (Contact form or sign-up) get FOUNDING_TRIAL_MONTHS free. 0 turns it off. */
+  FOUNDING_SLOTS: z.coerce.number().int().min(0).default(50),
+  FOUNDING_TRIAL_MONTHS: z.coerce.number().int().min(1).max(24).default(3),
 
   /** Supplier details printed on GST invoices and the legal pages. Keep identical to your GST REG-06. */
   COMPANY_LEGAL_NAME: z.string().default('PostGuru'),
@@ -94,6 +103,16 @@ const schema = z.object({
   SMTP_USER: z.string().optional(),
   SMTP_PASS: z.string().optional(),
   EMAIL_FROM: z.string().optional(),
+
+  /** Email marketing (campaigns). Sends through the SMTP settings above. */
+  /** Sender for campaigns, e.g. "Acme <news@mail.acme.com>". Falls back to EMAIL_FROM. */
+  MARKETING_EMAIL_FROM: z.string().optional(),
+  /** Maximum campaign emails per workspace per UTC day. */
+  EMAIL_DAILY_LIMIT: z.coerce.number().int().positive().default(1000),
+  /** Maximum campaign emails per minute (provider rate limit). */
+  EMAIL_RATE_PER_MINUTE: z.coerce.number().int().positive().default(120),
+  /** Shared secret for the delivery-event webhook (/api/email/webhook?token=…): delivered / bounced / complaint. */
+  EMAIL_WEBHOOK_SECRET: z.string().min(16).optional(),
 });
 
 export type Env = z.infer<typeof schema>;

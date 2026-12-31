@@ -10,6 +10,7 @@ import {
   IsString,
   IsUrl,
   Max,
+  Matches,
   MaxLength,
   Min,
 } from 'class-validator';
@@ -56,6 +57,12 @@ export class UpsertPostDto {
   @IsUrl({ require_protocol: true })
   @MaxLength(2000)
   link?: string;
+
+  /** Client-generated key that makes "create" safe to retry: the same key never creates two posts. */
+  @IsOptional()
+  @IsString()
+  @Matches(/^[A-Za-z0-9_-]{8,64}$/)
+  idempotencyKey?: string;
 
   /** Per-platform customisation, keyed by provider: { X: { content: '...' }, YOUTUBE: { title: '...' } } */
   @IsOptional()

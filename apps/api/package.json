@@ -19,7 +19,8 @@
     "prisma:studio": "prisma studio",
     "db:seed": "ts-node prisma/seed.ts",
     "postinstall": "prisma generate",
-    "db:start": "node scripts/local-db.mjs"
+    "db:start": "node scripts/local-db.mjs",
+    "test": "node --require ts-node/register/transpile-only --test test/*.test.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.10.0",

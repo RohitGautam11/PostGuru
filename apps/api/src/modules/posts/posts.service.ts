@@ -82,13 +82,25 @@ export class PostsService {
   }
 
   async create(user: AuthUser, dto: UpsertPostDto) {
+    // Duplicate-submission guard: a retried or double-clicked submit carries the same idempotency key and
+    // returns the post created by the first request instead of publishing twice.
+    if (dto.idempotencyKey) {
+      const previous = await this.prisma.post.findUnique({
+        where: { workspaceId_idempotencyKey: { workspaceId: user.workspaceId, idempotencyKey: dto.idempotencyKey } },
+        select: { id: true },
+      });
+      if (previous) return this.get(user.workspaceId, previous.id);
+    }
     const prepared = await this.prepare(user.workspaceId, dto);
     if (dto.action !== 'draft') await this.assertScheduleQuota(user.workspaceId);
 
-    const post = await this.prisma.post.create({
+    let post: { id: string };
+    try {
+      post = await this.prisma.post.create({
       data: {
         workspaceId: user.workspaceId,
         authorId: user.id,
+        idempotencyKey: dto.idempotencyKey ?? null,
         content: dto.content,
         media: prepared.media as unknown as Prisma.InputJsonValue,
         link: dto.link ?? null,
@@ -97,7 +109,18 @@ export class PostsService {
         scheduledAt: prepared.scheduledAt,
         targets: { create: prepared.accountIds.map((socialAccountId) => ({ socialAccountId })) },
       },
-    });
+      });
+    } catch (err) {
+      // Two identical submits raced past the lookup: return the one that won.
+      if (dto.idempotencyKey && err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') {
+        const winner = await this.prisma.post.findUnique({
+          where: { workspaceId_idempotencyKey: { workspaceId: user.workspaceId, idempotencyKey: dto.idempotencyKey } },
+          select: { id: true },
+        });
+        if (winner) return this.get(user.workspaceId, winner.id);
+      }
+      throw err;
+    }
 
     if (dto.action === 'publish') await this.publisher.processPost(post.id);
     return this.get(user.workspaceId, post.id);
@@ -109,10 +132,12 @@ export class PostsService {
     const prepared = await this.prepare(user.workspaceId, dto);
     if (dto.action !== 'draft' && existing.status === 'DRAFT') await this.assertScheduleQuota(user.workspaceId);
 
-    await this.prisma.$transaction([
-      this.prisma.postTarget.deleteMany({ where: { postId: id } }),
-      this.prisma.post.update({
-        where: { id },
+    // Status-checked write in one transaction (audit PG-21): if the publisher claimed the post after we read
+    // it, the conditional update matches nothing and the edit is rejected instead of swapping targets
+    // underneath a running publish.
+    await this.prisma.$transaction(async (tx) => {
+      const claimed = await tx.post.updateMany({
+        where: { id, workspaceId: user.workspaceId, status: { notIn: LOCKED }, updatedAt: existing.updatedAt },
         data: {
           content: dto.content,
           media: prepared.media as unknown as Prisma.InputJsonValue,
@@ -121,10 +146,14 @@ export class PostsService {
           status: dto.action === 'draft' ? 'DRAFT' : 'SCHEDULED',
           scheduledAt: prepared.scheduledAt,
           lockedAt: null,
-          targets: { create: prepared.accountIds.map((socialAccountId) => ({ socialAccountId })) },
         },
-      }),
-    ]);
+      });
+      if (claimed.count !== 1) {
+        throw new ConflictException('This post changed while you were editing (it may be publishing now). Reload and try again.');
+      }
+      await tx.postTarget.deleteMany({ where: { postId: id } });
+      await tx.postTarget.createMany({ data: prepared.accountIds.map((socialAccountId) => ({ postId: id, socialAccountId })) });
+    });
 
     if (dto.action === 'publish') await this.publisher.processPost(id);
     return this.get(user.workspaceId, id);
@@ -136,7 +165,7 @@ export class PostsService {
       include: { targets: { include: { socialAccount: true } } },
     });
     if (!post) throw new NotFoundException('Post not found');
-    if (post.status === 'PUBLISHING') throw new ConflictException('Post is being published right now. Try again in a minute.');
+    if (post.status === 'PUBLISHING' && post.lockedAt) throw new ConflictException('Post is being published right now. Try again in a minute.');
 
     const remoteErrors: string[] = [];
     if (deleteRemote) {
@@ -180,13 +209,17 @@ export class PostsService {
     if (!post.targets.length) throw new BadRequestException('Select at least one account');
     if (post.status === 'DRAFT') await this.assertScheduleQuota(user.workspaceId);
 
-    await this.prisma.$transaction([
-      this.prisma.postTarget.updateMany({
+    await this.prisma.$transaction(async (tx) => {
+      const claimed = await tx.post.updateMany({
+        where: { id, workspaceId: user.workspaceId, status: { in: ['DRAFT', 'SCHEDULED', 'FAILED', 'PARTIAL'] } },
+        data: { status: 'SCHEDULED', scheduledAt: new Date() },
+      });
+      if (claimed.count !== 1) throw new ConflictException('Post is already being published');
+      await tx.postTarget.updateMany({
         where: { postId: id, status: { in: ['FAILED', 'PENDING'] } },
         data: { status: 'PENDING', attempts: 0, error: null },
-      }),
-      this.prisma.post.update({ where: { id }, data: { status: 'SCHEDULED', scheduledAt: new Date() } }),
-    ]);
+      });
+    });
     await this.publisher.processPost(id);
     return this.get(user.workspaceId, id);
   }
@@ -201,7 +234,13 @@ export class PostsService {
     if (Number.isNaN(when.getTime()) || when.getTime() < Date.now() - 60_000) {
       throw new BadRequestException('Pick a time in the future');
     }
-    await this.prisma.post.update({ where: { id }, data: { scheduledAt: when } });
+    // Drafts keep DRAFT status: moving one on the calendar only changes its tentative date; publishing still
+    // requires an explicit Schedule / Publish action, which runs the plan-quota checks (audit PG-20).
+    const moved = await this.prisma.post.updateMany({
+      where: { id, workspaceId: user.workspaceId, status: { in: ['SCHEDULED', 'DRAFT'] } },
+      data: { scheduledAt: when },
+    });
+    if (moved.count !== 1) throw new ConflictException('This post is being published and can no longer be moved');
     return this.get(user.workspaceId, id);
   }
 

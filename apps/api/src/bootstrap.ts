@@ -7,6 +7,7 @@ import express from 'express';
 import helmet from 'helmet';
 import { AppModule } from './app.module';
 import { env, isProd } from './config/env';
+import { setSafeMediaHeaders } from './modules/media/media.controller';
 import { LOCAL_UPLOAD_DIR } from './modules/media/storage.service';
 
 export async function createApp(): Promise<INestApplication> {
@@ -36,8 +37,24 @@ export async function createApp(): Promise<INestApplication> {
     }),
   );
 
-  if (config.STORAGE_DRIVER === 'local') {
-    app.use('/api/uploads', express.static(LOCAL_UPLOAD_DIR, { maxAge: '7d', fallthrough: false }));
+  // Files saved by the local-disk driver. Served whenever a disk is available (also after switching drivers,
+  // so older uploads keep loading), with headers that make every response inert: the content type is fixed
+  // by extension (keys are generated from sniffed types), nosniff, sandboxing CSP (audit PG-02).
+  if (!process.env.VERCEL) {
+    app.use(
+      '/api/uploads',
+      express.static(LOCAL_UPLOAD_DIR, {
+        fallthrough: false,
+        dotfiles: 'deny',
+        index: false,
+        redirect: false,
+        setHeaders: (res, filePath) => {
+          const ext = filePath.slice(filePath.lastIndexOf('.')).toLowerCase();
+          const types: Record<string, string> = { '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png', '.gif': 'image/gif', '.webp': 'image/webp', '.mp4': 'video/mp4', '.mov': 'video/quicktime', '.webm': 'video/webm' };
+          setSafeMediaHeaders(res as any, types[ext] ?? 'application/octet-stream');
+        },
+      }),
+    );
   }
 
   app.enableShutdownHooks();

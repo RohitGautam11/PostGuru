@@ -11,7 +11,7 @@ import { useMe } from '@/lib/hooks';
 
 export default function AppLayout({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
-  const { isLoading, isError } = useMe();
+  const { isLoading, isError, error, refetch, isFetching } = useMe();
   const [collapsed, setCollapsed] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
   const [signOut, setSignOut] = useState(false);
@@ -37,8 +37,22 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
     }
   };
 
+  // A 401 means the API client is already redirecting to /login: keep the spinner.
+  // Any other failure (API down, network, 5xx) shows a retry instead of spinning forever (PG-27).
+  if (isError && (error as { status?: number } | null)?.status !== 401) {
+    return (
+      <div className="flex min-h-screen items-center justify-center p-6" style={{ background: "#F4F6F9" }}>
+        <div role="alert" className="max-w-sm rounded-2xl bg-white p-6 text-center shadow-sm">
+          <p className="text-[15px] font-semibold text-[#0F172A]">We could not load your workspace</p>
+          <p className="mt-1 text-[13px] text-[#64748B]">{(error as Error | null)?.message || "The server did not respond."} Check your connection and try again.</p>
+          <button onClick={() => refetch()} disabled={isFetching} className="mt-4 rounded-lg bg-[#2563EB] px-4 py-2 text-[13px] font-semibold text-white disabled:opacity-60">
+            {isFetching ? "Retrying…" : "Retry"}
+          </button>
+        </div>
+      </div>
+    );
+  }
   if (isLoading || isError) {
-    // isError → the API client is redirecting to /login.
     return (
       <div className="flex min-h-screen items-center justify-center" style={{ background: '#F4F6F9' }}>
         <Spinner size={28} />

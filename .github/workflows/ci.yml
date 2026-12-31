@@ -1,0 +1,79 @@
+# Checks every push and pull request: schema validity, migrations, types, unit tests, builds and known vulnerabilities.
+# Uses throwaway values only; no repository secrets are needed.
+name: CI
+
+on:
+  push:
+    branches: [develop, main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  api:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: apps/api
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: ci
+          POSTGRES_PASSWORD: ci
+          POSTGRES_DB: postguru_ci
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U ci" --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      DATABASE_URL: postgresql://ci:ci@localhost:5432/postguru_ci
+      JWT_ACCESS_SECRET: ci-access-secret-ci-access-secret-0000001
+      JWT_REFRESH_SECRET: ci-refresh-secret-ci-refresh-secret-00001
+      ENCRYPTION_KEY: BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: apps/api/package-lock.json
+      - run: npm ci
+      - name: Validate Prisma schema
+        run: npx prisma validate
+      - name: Apply all migrations to an empty database
+        run: npx prisma migrate deploy
+      - name: Schema and migrations agree (no drift)
+        run: npx prisma migrate diff --from-migrations prisma/migrations --to-schema-datamodel prisma/schema.prisma --shadow-database-url "$DATABASE_URL" --exit-code
+      - run: npm run typecheck
+      - run: npm test
+      - run: npx nest build
+      # Reported, not blocking: the remaining advisories need major upgrades (see docs/IMPLEMENTATION_STATUS.md).
+      - name: Dependency audit (high and critical, production deps)
+        continue-on-error: true
+        run: npm audit --omit=dev --audit-level=high
+
+  web:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: apps/web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: apps/web/package-lock.json
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run build
+        env:
+          NEXT_TELEMETRY_DISABLED: '1'
+      # Reported, not blocking: the remaining advisories need major upgrades (see docs/IMPLEMENTATION_STATUS.md).
+      - name: Dependency audit (high and critical, production deps)
+        continue-on-error: true
+        run: npm audit --omit=dev --audit-level=high

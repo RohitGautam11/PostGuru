@@ -211,7 +211,7 @@ export class FeedbackController {
   async overview(@CurrentUser() user: AuthUser) {
     assertPlatformAdmin(user);
     const weekAgo = new Date(Date.now() - 7 * 86400_000);
-    const [users, newUsers, workspaces, accounts, posts, published, feedback, testers, deletions] = await Promise.all([
+    const [users, newUsers, workspaces, accounts, posts, published, feedback, testers, deletions, newContacts, foundingMembers] = await Promise.all([
       this.prisma.user.count(),
       this.prisma.user.count({ where: { createdAt: { gte: weekAgo } } }),
       this.prisma.workspace.count(),
@@ -221,6 +221,8 @@ export class FeedbackController {
       this.prisma.feedback.count({ where: { status: 'NEW' } }),
       this.prisma.betaTester.count({ where: { status: 'REQUESTED' } }),
       this.prisma.dataDeletionRequest.count({ where: { status: 'PENDING' } }),
+      this.prisma.contactRequest.count({ where: { status: { in: ['NEW', 'OFFER_GRANTED'] } } }),
+      this.prisma.foundingMember.count(),
     ]);
     const byProvider = await this.prisma.socialAccount.groupBy({ by: ['provider'], _count: true });
     return {
@@ -233,6 +235,8 @@ export class FeedbackController {
       openFeedback: feedback,
       pendingTesters: testers,
       pendingDeletions: deletions,
+      newContacts,
+      foundingMembers,
       accountsByProvider: byProvider.map((b) => ({ provider: b.provider, count: b._count })),
     };
   }

@@ -36,6 +36,8 @@ export const PUBLIC_ACCOUNT_SELECT = {
   statusMessage: true,
   followers: true,
   lastSyncedAt: true,
+  lastSyncStatus: true,
+  lastSyncError: true,
   tokenExpiresAt: true,
   createdAt: true,
 } satisfies Prisma.SocialAccountSelect;
@@ -78,18 +80,26 @@ export class AccountsService {
         );
       }
     }
-    const existing = await this.prisma.socialAccount.findMany({
-      where: { workspaceId },
-      select: { provider: true, externalId: true },
+    // Count and insert under a per-workspace transaction lock (audit PG-11): two OAuth callbacks finishing
+    // at the same time are serialised, so together they can never exceed the plan's account limit.
+    return this.prisma.$transaction(async (tx) => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${'accounts:' + workspaceId}))`;
+      const existing = await tx.socialAccount.findMany({
+        where: { workspaceId },
+        select: { provider: true, externalId: true },
+      });
+      const existingKeys = new Set(existing.map((e) => `${e.provider}:${e.externalId}`));
+      const newOnes = accounts.filter((a) => !existingKeys.has(`${a.provider}:${a.externalId}`));
+      if (limit >= 0 && existing.length + newOnes.length > limit) {
+        throw new ForbiddenException(
+          `Your ${limits.name} plan supports up to ${limit} connected accounts. Please upgrade to add more.`,
+        );
+      }
+      return this.upsertConnected(tx, workspaceId, accounts);
     });
-    const existingKeys = new Set(existing.map((e) => `${e.provider}:${e.externalId}`));
-    const newOnes = accounts.filter((a) => !existingKeys.has(`${a.provider}:${a.externalId}`));
-    if (limit >= 0 && existing.length + newOnes.length > limit) {
-      throw new ForbiddenException(
-        `Your ${limits.name} plan supports up to ${limit} connected accounts. Please upgrade to add more.`,
-      );
-    }
+  }
 
+  private async upsertConnected(tx: Prisma.TransactionClient, workspaceId: string, accounts: ConnectedAccount[]) {
     const saved: SocialAccount[] = [];
     for (const a of accounts) {
       const data = {
@@ -106,7 +116,7 @@ export class AccountsService {
         statusMessage: null,
       };
       saved.push(
-        await this.prisma.socialAccount.upsert({
+        await tx.socialAccount.upsert({
           where: { workspaceId_provider_externalId: { workspaceId, provider: a.provider, externalId: a.externalId } },
           create: { workspaceId, provider: a.provider, externalId: a.externalId, ...data },
           update: data,

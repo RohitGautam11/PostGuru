@@ -16,13 +16,16 @@ const TITLES: Record<string, string> = {
   '/composer': 'Composer',
   '/planner': 'Planner',
   '/inbox': 'Inbox',
+  '/email': 'Email Marketing',
+  '/email/campaigns/new': 'New Campaign',
   '/analytics': 'Analytics',
   '/growth': 'Growth Hub',
+  '/profile-health': 'Profile Health & SEO',
   '/guide': 'Guide',
   '/settings': 'Settings',
   '/connect': 'Connect Accounts',
 };
-const titleFor = (p: string) => (p.startsWith('/posts/') ? 'Post Details' : TITLES[p] ?? 'Dashboard');
+const titleFor = (p: string) => (p.startsWith('/posts/') ? 'Post Details' : TITLES[p] ?? (p.startsWith('/email/campaigns/') ? 'Campaign' : 'Dashboard'));
 
 function Notifications() {
   const [open, setOpen] = useState(false);

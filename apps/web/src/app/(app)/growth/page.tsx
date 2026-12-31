@@ -76,9 +76,14 @@ export default function GrowthPage() {
   return (
     <div className="p-4 sm:p-6 lg:p-8">
       <div className="mx-auto flex max-w-[1400px] flex-col gap-6">
-        <div>
-          <h1 style={{ fontSize: 22, fontWeight: 800, color: C.ink, letterSpacing: '-0.03em' }}>Growth Hub</h1>
-          <p style={{ fontSize: 13, color: C.faint }}>What works for your audience, what to post next, and each platform&apos;s formats. Based on your last 90 days.</p>
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h1 style={{ fontSize: 22, fontWeight: 800, color: C.ink, letterSpacing: '-0.03em' }}>Growth Hub</h1>
+            <p style={{ fontSize: 13, color: C.faint }}>What works for your audience, what to post next, and each platform&apos;s formats. Based on your last 90 days.</p>
+          </div>
+          <Btn variant="outline" onClick={() => router.push('/profile-health')}>
+            <Target size={14} /> Check profile health &amp; SEO
+          </Btn>
         </div>
 
         {/* Recommendations */}

@@ -36,6 +36,7 @@ interface BillingSummary {
   trial: boolean;
   beta: boolean;
   trialEndsAt: string;
+  foundingMember?: boolean;
   status: string | null;
   currentPeriodEnd: string | null;
   billingProvider: 'stripe' | 'razorpay' | null;
@@ -112,13 +113,18 @@ export function BillingTab() {
           {data.beta ? <FlaskConical size={18} color={C.purple} className="mt-0.5 flex-shrink-0" /> : <Sparkles size={18} color={C.blue} className="mt-0.5 flex-shrink-0" />}
           <div>
             <p style={{ fontSize: 13.5, fontWeight: 700, color: C.ink }}>
-              {data.beta ? 'Beta access: every feature is unlocked' : `Free trial: ${daysLeft} day${daysLeft === 1 ? '' : 's'} of Business features left`}
+              {data.beta ? 'Beta access: every feature is unlocked' : `${data.foundingMember ? 'Founding member trial' : 'Free trial'}: ${daysLeft} day${daysLeft === 1 ? '' : 's'} of Business features left`}
             </p>
             <p style={{ fontSize: 12.5, color: C.muted, marginTop: 2, lineHeight: 1.55 }}>
               {data.beta
                 ? 'While we are in beta you get the Agency tier for free. Nothing is charged. Please share feedback with the Feedback button.'
-                : `After ${format(new Date(data.trialEndsAt), 'MMM d')}, the workspace moves to Free Starter limits unless you choose a plan.`}
+                : `After ${format(new Date(data.trialEndsAt), 'MMM d, yyyy')}, the workspace moves to Free Starter limits unless you choose a plan.`}
             </p>
+            {data.foundingMember && (
+              <p style={{ fontSize: 12.5, color: C.ink, marginTop: 6, fontWeight: 600 }}>
+                You are one of our founding members: your extended free trial runs until {format(new Date(data.trialEndsAt), 'MMM d, yyyy')}. Thank you for helping us improve with your feedback.
+              </p>
+            )}
           </div>
         </div>
       )}

@@ -30,6 +30,12 @@ export class EmailService {
     return Boolean(env().SMTP_HOST);
   }
 
+  /** Raw SMTP send for marketing email (own headers, HTML and text); throws on failure. */
+  async sendRaw(mail: nodemailer.SendMailOptions) {
+    if (!this.enabled) throw new Error('No email provider configured (SMTP_HOST)');
+    return this.transport().sendMail(mail);
+  }
+
   private transport(): Transporter {
     if (this.transporter) return this.transporter;
     const e = env();
@@ -44,6 +50,11 @@ export class EmailService {
 
   /** Never throws: email is best-effort and must not fail the request that triggered it. */
   async send(msg: EmailMessage): Promise<boolean> {
+    return (await this.deliver(msg)).status === 'SENT';
+  }
+
+  /** Like send(), but reports why an email was not sent so callers can track and retry it. */
+  async deliver(msg: EmailMessage): Promise<{ status: 'SENT' | 'SKIPPED' | 'FAILED'; error?: string }> {
     const text = [
       msg.heading,
       '',
@@ -54,7 +65,7 @@ export class EmailService {
     ].join('\n');
     if (!this.enabled) {
       this.logger.log(`[SMTP not configured — email not sent] to=${msg.to} subject="${msg.subject}"\n${text}`);
-      return false;
+      return { status: 'SKIPPED', error: 'No email provider configured (SMTP_HOST)' };
     }
     try {
       await this.transport().sendMail({
@@ -64,10 +75,10 @@ export class EmailService {
         text,
         html: this.render(msg),
       });
-      return true;
+      return { status: 'SENT' };
     } catch (err) {
       this.logger.warn(`Email to ${msg.to} failed: ${(err as Error).message}`);
-      return false;
+      return { status: 'FAILED', error: (err as Error).message.slice(0, 500) };
     }
   }
 

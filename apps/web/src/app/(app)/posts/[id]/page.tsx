@@ -26,7 +26,7 @@ export default function PostDetailsPage({ params }: { params: { id: string } }) 
   const { data: post, isLoading, error } = useQuery({
     queryKey: ['post', params.id],
     queryFn: () => api<Post>(`/posts/${params.id}`),
-    refetchInterval: (q) => (q.state.data?.status === 'PUBLISHING' ? 4000 : false),
+    refetchInterval: (q) => (q.state.data?.status === 'PUBLISHING' ? (q.state.data.targets.some((t) => t.status === 'PROCESSING') ? 30_000 : 4000) : false),
   });
 
   if (isLoading) return <PageLoader />;
@@ -225,7 +225,7 @@ export default function PostDetailsPage({ params }: { params: { id: string } }) 
               <div className="flex flex-col gap-2">
                 {post.targets.map((t) => {
                   const isDraft = post.status === 'DRAFT' && t.status === 'PENDING';
-                  const s = isDraft ? POST_STATUS.DRAFT : { PENDING: POST_STATUS.SCHEDULED, PUBLISHING: POST_STATUS.PUBLISHING, PUBLISHED: POST_STATUS.PUBLISHED, FAILED: POST_STATUS.FAILED }[t.status];
+                  const s = isDraft ? POST_STATUS.DRAFT : { PENDING: POST_STATUS.SCHEDULED, PUBLISHING: POST_STATUS.PUBLISHING, PROCESSING: POST_STATUS.PUBLISHING, PUBLISHED: POST_STATUS.PUBLISHED, FAILED: POST_STATUS.FAILED }[t.status];
                   return (
                     <div key={t.id} className="flex flex-wrap items-center gap-3 rounded-xl px-4 py-3" style={{ border: `1px solid ${C.line2}` }}>
                       <PlatformBadge provider={t.socialAccount.provider} size="sm" />
@@ -234,7 +234,7 @@ export default function PostDetailsPage({ params }: { params: { id: string } }) 
                       </span>
                       <span className="inline-flex items-center gap-1.5 rounded-full px-2 py-0.5" style={{ fontSize: 10, fontWeight: 700, color: s.color, background: s.bg, border: `1px solid ${s.border}` }}>
                         <span className="rounded-full" style={{ width: 5, height: 5, background: s.dot }} />
-                        {isDraft ? 'Draft' : t.status === 'PENDING' ? 'Queued' : t.status.charAt(0) + t.status.slice(1).toLowerCase()}
+                        {isDraft ? 'Draft' : t.status === 'PENDING' ? 'Queued' : t.status === 'PROCESSING' ? 'Processing on platform' : t.status.charAt(0) + t.status.slice(1).toLowerCase()}
                       </span>
                       {t.permalink && (
                         <a href={t.permalink} target="_blank" rel="noreferrer" className="flex items-center gap-1 transition-opacity hover:opacity-70" style={{ fontSize: 12, fontWeight: 600, color: C.blue }}>

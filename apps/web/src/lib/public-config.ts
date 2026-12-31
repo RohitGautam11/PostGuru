@@ -14,7 +14,17 @@ export interface PublicConfig {
   company: { legalName: string; address: string; state: string; gstin: string | null; supportEmail: string | null };
   beta: boolean;
   trialDays: number;
+  /** Founding-member offer (first N people get an extended free trial). Null if the API could not count. */
+  founding: FoundingOffer | null;
   plans: PublicPlan[];
+}
+
+export interface FoundingOffer {
+  enabled: boolean;
+  slots: number;
+  claimed: number;
+  remaining: number;
+  months: number;
 }
 
 const APP = process.env.NEXT_PUBLIC_APP_NAME || 'PostGuru';
@@ -24,6 +34,7 @@ const FALLBACK: PublicConfig = {
   company: { legalName: APP, address: '', state: '', gstin: null, supportEmail: process.env.NEXT_PUBLIC_SUPPORT_EMAIL ?? null },
   beta: true,
   trialDays: 14,
+  founding: null,
   plans: [],
 };
 
@@ -34,7 +45,7 @@ export async function getPublicConfig(): Promise<PublicConfig> {
     const res = await fetch(`${base}/api/public/config`, { next: { revalidate: 300 } });
     if (!res.ok) return FALLBACK;
     const data = (await res.json()) as PublicConfig;
-    return { ...data, company: { ...data.company, supportEmail: data.company.supportEmail ?? FALLBACK.company.supportEmail } };
+    return { ...data, founding: data.founding ?? null, company: { ...data.company, supportEmail: data.company.supportEmail ?? FALLBACK.company.supportEmail } };
   } catch {
     return FALLBACK;
   }

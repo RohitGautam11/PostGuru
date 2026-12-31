@@ -68,6 +68,15 @@ export interface PublishInput {
 export interface PublishResult {
   externalId: string;
   permalink?: string | null;
+  /** The platform accepted the post but is still processing it; poll checkPublishStatus until it is live. */
+  processing?: boolean;
+}
+
+export interface PublishStatus {
+  status: 'published' | 'processing' | 'failed';
+  externalId?: string;
+  permalink?: string | null;
+  error?: string;
 }
 
 export interface RemoteComment {
@@ -138,6 +147,8 @@ export interface SocialProvider {
 
   publish(ctx: AccountContext, input: PublishInput): Promise<PublishResult>;
   deletePost?(ctx: AccountContext, externalId: string): Promise<void>;
+  /** For asynchronous publishing (TikTok): reports whether an accepted post went live. */
+  checkPublishStatus?(ctx: AccountContext, externalId: string): Promise<PublishStatus>;
 
   /** `knownPostIds` = posts published via PostGuru, for platforms that cannot list an account's posts. */
   fetchComments?(ctx: AccountContext, knownPostIds: string[]): Promise<RemoteComment[]>;
@@ -154,4 +165,37 @@ export interface SocialProvider {
 
   fetchAccountMetrics?(ctx: AccountContext): Promise<AccountMetrics>;
   fetchPostMetrics?(ctx: AccountContext, externalId: string): Promise<PostMetrics>;
+  /** Live public profile + recent posts, used by Profile Health & SEO. */
+  fetchProfile?(ctx: AccountContext): Promise<ProfileSnapshot>;
+}
+
+/** A recent post as seen on the platform (including posts made outside PostGuru). */
+export interface ProfilePost {
+  caption: string;
+  publishedAt: Date;
+  /** IMAGE, VIDEO, REELS, CAROUSEL_ALBUM, STATUS, LINK ... as reported by the platform. */
+  type?: string | null;
+  likes?: number | null;
+  comments?: number | null;
+  shares?: number | null;
+}
+
+/** Normalised profile fields. `null` = the platform did not return the field (unknown), '' / false = missing. */
+export interface ProfileSnapshot {
+  name: string;
+  username?: string | null;
+  bio?: string | null;
+  website?: string | null;
+  category?: string | null;
+  hasAvatar?: boolean | null;
+  hasCover?: boolean | null;
+  phone?: string | null;
+  email?: string | null;
+  address?: string | null;
+  hasHours?: boolean | null;
+  followers: number;
+  following?: number | null;
+  mediaCount?: number | null;
+  profileUrl?: string | null;
+  recentPosts: ProfilePost[];
 }

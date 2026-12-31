@@ -2,6 +2,8 @@ import { Controller, Get } from '@nestjs/common';
 import { Public } from '../../common/decorators';
 import { PLAN_LIMITS, TRIAL_DAYS } from '../../common/plans';
 import { env } from '../../config/env';
+import { foundingStatus } from '../../common/founding';
+import { PrismaService } from '../../prisma/prisma.service';
 
 /**
  * Public, non-secret configuration for the marketing site, pricing and legal pages. Company
@@ -11,9 +13,12 @@ import { env } from '../../config/env';
 @Public()
 @Controller('public')
 export class PublicController {
+  constructor(private readonly prisma: PrismaService) {}
+
   @Get('config')
-  config() {
+  async config() {
     const e = env();
+    const founding = await foundingStatus(this.prisma).catch(() => null);
     return {
       appName: e.APP_NAME,
       company: {
@@ -25,6 +30,7 @@ export class PublicController {
       },
       beta: e.BETA_ALL_ACCESS,
       trialDays: TRIAL_DAYS,
+      founding,
       plans: Object.entries(PLAN_LIMITS).map(([key, p]) => ({ key, ...p })),
     };
   }

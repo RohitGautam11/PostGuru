@@ -1,19 +1,30 @@
 'use client';
 
 import { useQuery } from '@tanstack/react-query';
-import { Check, Play, Trash2 } from 'lucide-react';
+import { Check, ImageOff, Play, Trash2 } from 'lucide-react';
 import { useState } from 'react';
 import { toast } from 'sonner';
 import { Btn, EmptyNote, Modal, Spinner } from '@/components/ui';
-import { api, errorMessage } from '@/lib/api';
+import { api, ApiError, errorMessage } from '@/lib/api';
+import { mediaSrc } from '@/lib/upload';
 import { C } from '@/lib/design';
 import type { MediaAsset } from '@/lib/types';
 
-export function MediaThumb({ url, type, className, style }: { url: string; type: 'IMAGE' | 'VIDEO'; className?: string; style?: React.CSSProperties }) {
+export function MediaThumb({ url: raw, type, className, style }: { url: string; type: 'IMAGE' | 'VIDEO'; className?: string; style?: React.CSSProperties }) {
+  const url = mediaSrc(raw);
+  const [broken, setBroken] = useState(false);
+  if (broken) {
+    return (
+      <div className={`flex flex-col items-center justify-center bg-[#F8FAFC] text-[#94A3B8] ${className ?? ''}`} style={style} title="This file could not be loaded. It may have been deleted from storage.">
+        <ImageOff size={16} />
+        <span style={{ fontSize: 10, marginTop: 2 }}>Unavailable</span>
+      </div>
+    );
+  }
   if (type === 'VIDEO') {
     return (
       <div className={`relative overflow-hidden bg-black ${className ?? ''}`} style={style}>
-        <video src={`${url}#t=0.5`} className="h-full w-full object-cover" muted playsInline preload="metadata" />
+        <video src={`${url}#t=0.5`} className="h-full w-full object-cover" muted playsInline preload="metadata" onError={() => setBroken(true)} />
         <span className="absolute inset-0 flex items-center justify-center">
           <span className="flex items-center justify-center rounded-full bg-black/55 text-white" style={{ width: 30, height: 30 }}>
             <Play size={14} fill="currentColor" />
@@ -22,7 +33,7 @@ export function MediaThumb({ url, type, className, style }: { url: string; type:
       </div>
     );
   }
-  return <img src={url} alt="" loading="lazy" className={`object-cover ${className ?? ''}`} style={style} />;
+  return <img src={url} alt="" loading="lazy" className={`object-cover ${className ?? ''}`} style={style} onError={() => setBroken(true)} />;
 }
 
 /** Media library picker (images & videos already uploaded to the workspace). */
@@ -36,12 +47,17 @@ export function MediaPicker({ open, onClose, onSelect, max }: { open: boolean; o
   const toggle = (a: MediaAsset) =>
     setSelected((s) => (s.some((x) => x.id === a.id) ? s.filter((x) => x.id !== a.id) : s.length < max ? [...s, a] : s));
 
-  async function remove(a: MediaAsset) {
+  async function remove(a: MediaAsset, force = false) {
     try {
-      await api(`/media/${a.id}`, { method: 'DELETE' });
+      await api(`/media/${a.id}`, { method: 'DELETE', query: force ? { force: 'true' } : undefined });
       setSelected((s) => s.filter((x) => x.id !== a.id));
       refetch();
     } catch (e) {
+      // 409: the file is attached to a draft or scheduled post. Deleting it would break that post.
+      if (e instanceof ApiError && e.status === 409 && !force) {
+        if (window.confirm(`${errorMessage(e)}\n\nDelete it anyway? Those posts will lose this file.`)) return remove(a, true);
+        return;
+      }
       toast.error(errorMessage(e));
     }
   }
