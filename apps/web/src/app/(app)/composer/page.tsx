@@ -107,7 +107,26 @@ function Composer() {
   const [uploading, setUploading] = useState<number | null>(null);
   const [dragOver, setDragOver] = useState(false);
   const [library, setLibrary] = useState(false);
-  const [emoji, setEmoji] = useState(false);
+  // Only one toolbar panel (media menu or emoji picker) is open at a time; both open upward.
+  const [panel, setPanel] = useState<'emoji' | 'media' | null>(null);
+  const emoji = panel === 'emoji';
+  const emojiRef = useRef<HTMLDivElement>(null);
+  const emojiBtnRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (!emoji) return;
+    const close = (e: MouseEvent) => {
+      const t = e.target as Node;
+      if (emojiRef.current?.contains(t) || emojiBtnRef.current?.contains(t)) return;
+      setPanel((p) => (p === 'emoji' ? null : p));
+    };
+    const esc = (e: KeyboardEvent) => e.key === 'Escape' && setPanel(null);
+    document.addEventListener('mousedown', close);
+    document.addEventListener('keydown', esc);
+    return () => {
+      document.removeEventListener('mousedown', close);
+      document.removeEventListener('keydown', esc);
+    };
+  }, [emoji]);
   const [done, setDone] = useState<Post | null>(null);
   const [lastMode, setLastMode] = useState<Mode>('schedule');
   const [tried, setTried] = useState(false);
@@ -533,6 +552,9 @@ function Composer() {
                       <Dropdown
                         align="right"
                         width={200}
+                        up
+                        open={panel === 'media'}
+                        onOpenChange={(o) => setPanel((p) => (o ? 'media' : p === 'media' ? null : p))}
                         trigger={
                           <button title="Media" className="flex items-center justify-center rounded-lg transition-colors hover:bg-[#F8FAFC]" style={{ width: 32, height: 32 }}>
                             <ImageIcon size={14} color={media.length ? C.blue : C.faint} />
@@ -548,7 +570,7 @@ function Composer() {
                           </MenuItem>
                         </div>
                       </Dropdown>
-                      <button title="Emoji" onClick={() => setEmoji((v) => !v)} className="flex items-center justify-center rounded-lg transition-colors hover:bg-[#F8FAFC]" style={{ width: 32, height: 32 }}>
+                      <button ref={emojiBtnRef} title="Emoji" aria-expanded={emoji} onClick={() => setPanel((p) => (p === 'emoji' ? null : 'emoji'))} className="flex items-center justify-center rounded-lg transition-colors hover:bg-[#F8FAFC]" style={{ width: 32, height: 32 }}>
                         <Smile size={14} color={emoji ? C.blue : C.faint} />
                       </button>
                       <button title="Hashtag" onClick={() => insert('#')} className="flex items-center justify-center rounded-lg transition-colors hover:bg-[#F8FAFC]" style={{ width: 32, height: 32 }}>
@@ -561,9 +583,9 @@ function Composer() {
                         <LinkIcon size={14} color={showLink ? C.blue : C.faint} />
                       </button>
                       {emoji && (
-                        <div className="absolute bottom-10 right-0 z-30 grid grid-cols-8 gap-1 rounded-2xl bg-white p-2" style={{ width: 280, border: '1px solid #EEF2F6', boxShadow: '0 8px 28px rgba(15,23,42,0.10)' }}>
+                        <div ref={emojiRef} className="absolute bottom-full right-0 z-50 mb-1.5 grid grid-cols-8 gap-1 rounded-2xl bg-white p-2" style={{ width: 280, maxWidth: 'calc(100vw - 24px)', border: '1px solid #EEF2F6', boxShadow: '0 8px 28px rgba(15,23,42,0.10)' }}>
                           {EMOJIS.map((e) => (
-                            <button key={e} className="rounded-lg p-1 text-lg hover:bg-[#F8FAFC]" onClick={() => { insert(e); setEmoji(false); }}>
+                            <button key={e} className="rounded-lg p-1 text-lg hover:bg-[#F8FAFC]" onClick={() => { insert(e); setPanel(null); }}>
                               {e}
                             </button>
                           ))}
